@@ -65,8 +65,15 @@ def main():
     print("\n[模型]")
     model = paths.resolve_model()
     is_dir = Path(model).is_dir() and (Path(model) / "model.bin").exists()
-    line(OK if is_dir else BAD, "ASR 模型", model if is_dir else f"{model}（未找到）",
-         "python scripts/setup.py model --name turbo   # 约 1.6GB，走 ModelScope 较快")
+    line(OK if is_dir else BAD, "ASR 模型（实际使用）", Path(model).name if is_dir else f"{model}（未找到）",
+         "python scripts/setup.py offline --from <离线包>  或  setup.py model --name turbo")
+    installed = [d.name for d in paths.available_models()]
+    if installed:
+        print(f"      已装：{', '.join(installed)}")
+    want = (paths.load().get("model") or "turbo")
+    if is_dir and want not in str(model) and want not in Path(model).name:
+        print(f"      · 配置里是 {want}，实际回退到 {Path(model).name}；"
+              f"要改：setup.py config --model {Path(model).name.split('-')[-1]}")
 
     print("\n[目录]")
     for name, p in (("media", paths.video_root()), ("evidence", paths.evidence_root())):

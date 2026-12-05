@@ -220,6 +220,9 @@ python scripts/storage.py gc --days 7 --apply
 **Q：装不上模型？**
 `python scripts/setup.py model --name turbo`；国内走 ModelScope，脚本已内置；失败会提示换源。
 
+**Q：只装了 base，但配置里是 turbo？**
+会自动回退到已装的模型，并在 stderr 给一行提示（`doctor.py` 里也会显示"实际使用"与"已装"清单）。想固定下来：`python scripts/setup.py config --model base`。
+
 **Q：转写全是错字？**
 换 `large-v3`，或确认没被降级到 `base`（`doctor.py` 会显示实际用的模型）。
 

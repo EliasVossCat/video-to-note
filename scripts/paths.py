@@ -139,14 +139,30 @@ ALIASES = {"turbo": "faster-whisper-large-v3-turbo",
            "base": "faster-whisper-base"}
 
 
+def available_models() -> list:
+    """已安装的模型目录（含 model.bin 的）。"""
+    base = models_dir()
+    if not base.exists():
+        return []
+    return sorted(d for d in base.iterdir() if (d / "model.bin").exists())
+
+
 def resolve_model(name: str | None = None) -> str:
     """把 turbo/base 之类简写解析成模型目录；找不到就原样交给 faster-whisper。"""
     name = (name or load().get("model") or "turbo").strip()
     cand = models_dir() / ALIASES.get(name, name)
     if (cand / "model.bin").exists():
         return str(cand)
-    if Path(name).exists():
+    if Path(name).is_dir() and (Path(name) / "model.bin").exists():
         return str(Path(name))
+    # 配置的模型没装 → 退到已装的（turbo 优先），并明确告知
+    avail = available_models()
+    if avail:
+        pick = next((d for d in avail if "turbo" in d.name.lower()), avail[0])
+        import sys as _s
+        print(f"[warn] 配置的 {name} 未安装，改用 {pick.name}（已装：{', '.join(d.name for d in avail)}）",
+              file=_s.stderr, flush=True)
+        return str(pick)
     return name
 
 
