@@ -1,0 +1,24 @@
+{
+  "_note": "示例数据，音频为合成音，内容虚构，仅演示格式",
+  "title": "示例：一段 13 分钟讲解的转写结果",
+  "author": "示例作者",
+  "url": "https://example.com/video/demo",
+  "source_key": "web:demo00000000",
+  "duration": 804.48,
+  "language": "zh",
+  "method": "local-asr",
+  "asr": {
+    "engine": "faster-whisper",
+    "model": "faster-whisper-large-v3-turbo",
+    "device": "cuda",
+    "compute_type": "int8_float16"
+  },
+  "segments": [
+    { "start": 0.0, "end": 1.6, "text": "这一段是示例，不是真实内容。", "needs_review": false },
+    { "start": 1.6, "end": 6.2, "text": "顺境是奢侈品，逆境才是常态。", "needs_review": false },
+    { "start": 6.2, "end": 12.8, "text": "第一个信物，是一本很普通的笔记本。", "needs_review": false },
+    { "start": 411.1, "end": 415.8, "text": "这是关于信物的三重意义，一重一重讲。", "needs_review": true },
+    { "start": 798.7, "end": 803.9, "text": "现在立刻行动。", "needs_review": false }
+  ],
+  "stats": { "chars": 96, "segments": 5, "needs_review": 1 }
+}

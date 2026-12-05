@@ -1,0 +1,21 @@
+{
+  "title": "示例图文：在UE5中完整还原角色材质",
+  "author": "示例作者",
+  "url": "https://zhuanlan.zhihu.com/p/2043901182503019512",
+  "source_key": "zhihu:article:2043901182503019512",
+  "content_type": "article",
+  "published_at": "2026-06-11T15:02:19.000Z",
+  "method": "zhihu-exporter",
+  "blocks": [
+    "# 示例图文",
+    "## M_Hair",
+    "光照模型使用 Lambert，Smooth 与 Offset 控制明暗边缘过渡。",
+    "## M_Cloth",
+    "需要开启双面，并使用 Dither Opacity Mask 实现半透明。"
+  ],
+  "images": [
+    { "src": "assets/image-001.jpg", "local": "assets/image-001.jpg", "ocr_text": "" },
+    { "src": "assets/image-002.png", "local": "assets/image-002.png", "ocr_text": "" }
+  ],
+  "stats": { "chars": 78, "blocks": 5, "images": 2, "ocr_hit": 0 }
+}

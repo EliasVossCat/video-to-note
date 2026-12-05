@@ -1,0 +1,25 @@
+{
+  "_note": "示例数据，正文为虚构，仅演示图文证据包的形状",
+  "title": "示例：一篇带图的技术文章",
+  "author": "示例作者",
+  "url": "https://example.com/post/demo",
+  "source_key": "web:demo11111111",
+  "content_type": "article",
+  "published_at": "2026-06-11T15:02:19.000Z",
+  "method": "zhihu-exporter",
+  "blocks": [
+    "# 示例：一篇带图的技术文章",
+    "开篇一段：说明这篇文章要解决什么问题。",
+    "## 第一节：设置",
+    "只有三处需要改：贴图模式、压缩格式、混合模式。改动顺序会对结果有影响。",
+    "## 第二节：实现",
+    "先把基础材质设为 Masked，再开启透明度遮罩，否则选项是灰的。",
+    "## 第三节：常见问题",
+    "如果边缘发白，多半是颜色空间没关；如果接缝明显，检查 UV 偏移。"
+  ],
+  "images": [
+    { "src": "assets/image-001.png", "local": "assets/image-001.png", "ocr_text": "" },
+    { "src": "assets/image-002.jpg", "local": "assets/image-002.jpg", "ocr_text": "示例：图内文字经 OCR 抽取后放在这里" }
+  ],
+  "stats": { "chars": 168, "blocks": 7, "images": 2, "ocr_hit": 1 }
+}

@@ -1,0 +1,13 @@
+{
+  "model": "turbo",
+  "model_dir": "",
+  "ffmpeg": "",
+  "tesseract": "",
+  "tessdata": "",
+  "video_root": "",
+  "evidence_root": "",
+  "vault": "",
+  "yunx_db": "",
+  "yunx_download_dir": "",
+  "language": "zh"
+}

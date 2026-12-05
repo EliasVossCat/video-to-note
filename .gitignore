@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.probe-test/
+media/
+evidence/
+*.log
+*.part
+
+# 离线模型包不进仓库（走 Release 附件）
+dist/

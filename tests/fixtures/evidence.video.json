@@ -1,0 +1,22 @@
+{
+  "title": "示例视频：如何在逆境中坚持前进",
+  "author": null,
+  "url": "https://www.douyin.com/video/7705708005354298530",
+  "source_key": "douyin:7705708005354298530",
+  "duration": 13.6,
+  "language": "zh",
+  "method": "local-asr",
+  "asr": {
+    "engine": "faster-whisper",
+    "model": "faster-whisper-large-v3-turbo",
+    "device": "cuda",
+    "compute_type": "int8_float16"
+  },
+  "segments": [
+    { "start": 0.0, "end": 1.6, "text": "人生不如意十有八九", "needs_review": false },
+    { "start": 1.6, "end": 3.0, "text": "在日常的学习生活中", "needs_review": false },
+    { "start": 3.0, "end": 6.2, "text": "顺境是奢侈品逆境才是常态", "needs_review": false },
+    { "start": 6.2, "end": 12.8, "text": "那么如何在逆境中依旧坚持前进", "needs_review": true }
+  ],
+  "stats": { "chars": 48, "segments": 4, "needs_review": 1 }
+}

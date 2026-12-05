@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 结构冒烟：不下载模型、不联网，快
+  smoke:
+    name: smoke (${{ matrix.os }} / py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, ubuntu-latest ]
+        python: [ "3.11", "3.13" ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 环境自检（缺模型/工具不判失败）
+        run: python scripts/doctor.py
+
+      - name: 结构冒烟测试
+        run: python tests/smoke.py
+
+      - name: 编译检查
+        shell: bash
+        run: |
+          python -m compileall -q scripts tests
+          echo "compileall ok"
+
+  # 推理冒烟：真的加载模型跑一遍，抓「依赖升级把推理搞坏」
+  inference:
+    name: inference (ubuntu / base)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 缓存模型（base 约 142MB）
+        uses: actions/cache@v4
+        with:
+          path: ~/.video-to-note/models
+          key: v2n-models-base-v1
+
+      - name: 准备 base 模型
+        run: python scripts/setup.py model --name base
+
+      - name: 推理冒烟（合成 2s 音频，不需要网络）
+        run: python tests/inference_smoke.py --model base --device cpu

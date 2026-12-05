@@ -1,0 +1,188 @@
+"""统一配置与路径解析（skill 内共享）
+
+所有脚本都从这里拿路径，不再写死任何本机地址。
+配置优先级：环境变量 > ~/.video-to-note/config.json > 内置默认。
+"""
+# 出处与致谢：可执行文件探测顺序参考 KnifeLemon/Filee（MIT）的引擎目录布局。
+# 完整列表见 ACKNOWLEDGEMENTS.md
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+HOME = Path(os.environ.get("VIDEO2NOTE_HOME") or (Path.home() / ".video-to-note"))
+CONFIG_FILE = HOME / "config.json"
+
+DEFAULTS = {
+    "model": "turbo",            # turbo | large-v3 | base | 任意本地目录
+    "model_dir": "",             # 留空 → HOME/models
+    "ffmpeg": "",                # 留空 → 自动找（PATH / Filee 引擎目录）
+    "tesseract": "",             # 留空 → 自动找
+    "tessdata": "",              # 留空 → 自动找（含 chi_sim 的目录）
+    "video_root": "",            # 留空 → HOME/media
+    "evidence_root": "",         # 留空 → HOME/evidence
+    "vault": "",                 # Obsidian 库；留空则 to_vault 只演练
+    "yunx_db": "",               # 云析 Xinxi 目录；留空 → 自动探测
+    "yunx_download_dir": "",     # 云析下载落点；留空 → 自动探测
+    "language": "zh",
+}
+
+
+def load() -> dict:
+    cfg = dict(DEFAULTS)
+    if CONFIG_FILE.exists():
+        try:
+            cfg.update(json.loads(CONFIG_FILE.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    for key, env in (("model", "V2N_MODEL"), ("video_root", "V2N_VIDEO_ROOT"),
+                     ("evidence_root", "V2N_EVIDENCE_ROOT"), ("vault", "V2N_VAULT")):
+        if os.environ.get(env):
+            cfg[key] = os.environ[env]
+    return cfg
+
+
+def save(cfg: dict) -> Path:
+    HOME.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    return CONFIG_FILE
+
+
+def get(key: str, default=None):
+    return load().get(key, default)
+
+
+def path_of(key: str, fallback_sub: str) -> Path:
+    raw = (load().get(key) or "").strip()
+    p = Path(raw) if raw else HOME / fallback_sub
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+# ---------- 目录 ----------
+def models_dir() -> Path:
+    return path_of("model_dir", "models")
+
+
+def video_root() -> Path:
+    return path_of("video_root", "media")
+
+
+def incoming_dir() -> Path:
+    p = video_root() / "incoming"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def evidence_root() -> Path:
+    return path_of("evidence_root", "evidence")
+
+
+# ---------- 可执行文件 ----------
+def _which(names, extra=()):
+    for n in names:
+        p = shutil.which(n)
+        if p:
+            return Path(p)
+    for cand in extra:
+        if cand and Path(cand).exists():
+            return Path(cand)
+    return None
+
+
+def ffmpeg() -> Path | None:
+    cfg = load().get("ffmpeg") or ""
+    return _which(["ffmpeg", "ffmpeg.exe"], [
+        cfg,
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Filee/engines/ffmpeg/bin/ffmpeg.exe",
+        Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
+    ])
+
+
+def ffprobe() -> Path | None:
+    f = ffmpeg()
+    if f and (f.parent / "ffprobe.exe").exists():
+        return f.parent / "ffprobe.exe"
+    return _which(["ffprobe", "ffprobe.exe"], [Path(r"C:\ffmpeg\bin\ffprobe.exe")])
+
+
+def tesseract() -> Path | None:
+    cfg = load().get("tesseract") or ""
+    return _which(["tesseract", "tesseract.exe"], [
+        cfg,
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Filee/engines/tesseract/tesseract.exe",
+    ])
+
+
+def tessdata() -> Path | None:
+    cfg = load().get("tessdata") or ""
+    for cand in (Path(cfg) if cfg else None,
+                 models_dir() / "tessdata",
+                 Path(os.environ.get("LOCALAPPDATA", "")) / "Filee/engines/tesseract/tessdata"):
+        if cand and (cand / "chi_sim.traineddata").exists():
+            return cand
+    return None
+
+
+# ---------- 模型 ----------
+ALIASES = {"turbo": "faster-whisper-large-v3-turbo",
+           "large-v3": "faster-whisper-large-v3",
+           "base": "faster-whisper-base"}
+
+
+def resolve_model(name: str | None = None) -> str:
+    """把 turbo/base 之类简写解析成模型目录；找不到就原样交给 faster-whisper。"""
+    name = (name or load().get("model") or "turbo").strip()
+    cand = models_dir() / ALIASES.get(name, name)
+    if (cand / "model.bin").exists():
+        return str(cand)
+    if Path(name).exists():
+        return str(Path(name))
+    return name
+
+
+def key_for_url(url: str) -> str:
+    """按库规范生成 source_key：平台前缀 + 作品 ID，认不出就用 web:sha1。"""
+    import hashlib
+    import re
+    url = url or ""
+    m = re.search(r"/video/(\d{15,25})", url)
+    if m:
+        return f"douyin:{m.group(1)}"
+    m = re.search(r"(BV[0-9A-Za-z]{10})", url)
+    if m:
+        return f"bilibili:{m.group(1)}:p1"
+    m = re.search(r"/p/(\d+)", url)
+    if m:
+        return f"zhihu:article:{m.group(1)}"
+    return f"web:{hashlib.sha1(url.encode()).hexdigest()[:12]}"
+
+
+# ---------- 第三方应用（可选） ----------
+def yunx_db() -> Path | None:
+    cfg = (load().get("yunx_db") or "").strip()
+    cands = [Path(cfg)] if cfg else []
+    cands += [
+        Path(r"D:\Apps\YunX-Desktop\Xinxi"),   # 便携版常见位置
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/YunX-Desktop/Xinxi",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "YunX-Desktop/Xinxi",
+    ]
+    for c in cands:
+        if (c / "yunx.db").exists():
+            return c
+    return None
+
+
+def main():  # 方便命令行查看
+    cfg = load()
+    print(f"配置：{CONFIG_FILE}")
+    for k, v in cfg.items():
+        print(f"  {k:20s} {v or '(默认)'}")
+    print(f"模型：{resolve_model()}")
+    print(f"ffmpeg：{ffmpeg()}")
+    print(f"tesseract：{tesseract()}")
+
+
+if __name__ == "__main__":
+    main()

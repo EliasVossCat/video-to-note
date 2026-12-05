@@ -1,0 +1,5 @@
+faster-whisper>=1.1
+trafilatura>=2.0
+zhconv>=1.4
+yt-dlp>=2025.1
+playwright>=1.40
