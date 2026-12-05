@@ -21,6 +21,14 @@ import sys
 import time
 from pathlib import Path
 
+# Windows 控制台默认不是 UTF-8，打印 ✓/✗ 会崩；统一切成 UTF-8（不改变管道输出）
+import sys as _sys
+for _stream in (_sys.stdout, _sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
 MEDIA_HINT = ("douyinvod.com", "zjcdn.com", "douyinpic.com")

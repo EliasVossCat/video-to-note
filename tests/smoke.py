@@ -10,9 +10,17 @@
 CI 会跑两份：Windows + Linux。任何一条失败就退出码非 0。
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+import sys as _sys
+for _s in (_sys.stdout, _sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -93,11 +101,24 @@ def test_evidence_schema():
     check("能识别时间倒退", bool(validate_evidence(bad)))
 
 
+def test_clean_env():
+    """不带 PYTHONIOENCODING/PYTHONUTF8 也要能跑（Windows 中文控制台的坑）"""
+    print("\n[4] 干净环境（无编码变量）")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTHONIOENCODING", "PYTHONUTF8", "PYTHONLEGACYWINDOWSSTDIO")}
+    r = subprocess.run([sys.executable, str(SCRIPTS / "doctor.py")],
+                       capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=180, env=env)
+    check("doctor.py 在默认编码下可运行", r.returncode == 0,
+          (r.stderr or "")[-300:])
+
+
 def main():
     print(f"video-to-note 冒烟测试（{sys.platform} / Python {sys.version.split()[0]}）")
     test_helps()
     test_paths()
     test_evidence_schema()
+    test_clean_env()
     print()
     if fails:
         print(f"失败 {len(fails)} 项：{', '.join(fails)}")

@@ -20,6 +20,13 @@ import tempfile
 import wave
 from pathlib import Path
 
+import sys as _sys
+for _s in (_sys.stdout, _sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 TRANSCRIBE = ROOT / "scripts" / "transcribe.py"
 sys.path.insert(0, str(ROOT / "scripts"))

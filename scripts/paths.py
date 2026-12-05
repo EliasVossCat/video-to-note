@@ -9,6 +9,14 @@ import json
 import os
 import shutil
 import sys
+
+# Windows 控制台默认不是 UTF-8，打印 ✓/✗ 会崩；统一切成 UTF-8（不改变管道输出）
+import sys as _sys
+for _stream in (_sys.stdout, _sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 from pathlib import Path
 
 HOME = Path(os.environ.get("VIDEO2NOTE_HOME") or (Path.home() / ".video-to-note"))
