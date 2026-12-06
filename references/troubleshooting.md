@@ -46,9 +46,9 @@ Whisper 中文有时出繁体。→ 加 `--simplify`（zhconv 转简）。
 
 ## 取流
 
-**抖音抓不到 / 被风控**
+**抖音无法选择媒体**
 
-`fetch_douyin.py` 会自动重试有头模式；仍失败就是风控，换时间或改用云析/猫抓。
+先通过 `setup.py playwright` 确认 Chromium 已安装，再核对分享链接是否打开正确的作品。多个媒体候选无法区分时，可以用已授权的原片或音轨导入。
 
 **知乎 403 `40362`**
 
@@ -57,7 +57,7 @@ Whisper 中文有时出繁体。→ 加 `--simplify`（zhconv 转简）。
 **猫抓没收到包**
 
 1. `send2local` 开了吗（设置页「数据发送」）
-2. 端口被占？`curl http://127.0.0.1:8000/` 自测
+2. 使用网页提交端时，可以用 `curl http://127.0.0.1:8000/health` 核对端口。
 3. 页面是 MSE 播放吗（抖音桌面版）→ 它没有 URL 可推，只能在面板合并
 
 **下载 403**
@@ -82,4 +82,4 @@ Whisper 中文有时出繁体。→ 加 `--simplify`（zhconv 转简）。
 
 **`gc` 没删东西**
 
-默认 dry-run。加 `--apply`；并确认文件在 `video_root`/`yunx_download_dir` 下（`storage.py status` 会打印实际扫描的根）。
+先用 `storage.py plan` 查看符合条件的原料。只有项目原料目录里已登记、文件未修改且有对应证据的原料加入计划。 [登记与清理](storage.md)

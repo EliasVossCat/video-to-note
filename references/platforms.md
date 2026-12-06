@@ -1,12 +1,11 @@
-# 平台手册（都是实测出来的）
+# 平台手册
 
-> 平台的接口 2–3 周就可能变；下面每条都标了验证时间。超过一个月请重新验证。
-> **先看 SKILL.md 第 1 节的优先级阶梯**：那里讲「先走哪条」，这里讲「为什么」。
+平台能力随站点和依赖版本变化。下面的历史个案供排查时参考，日常输入可先用 `ingest.py run`。
 
 
 ## 抖音
 
-**结论：没有纯 HTTP 路径，必须"借真实浏览器"。**
+当前抖音适配器用 Playwright 打开公开作品页。候选媒体不明确时，请提供可播放的原片或音轨。
 
 | 尝试 | 结果 |
 | --- | --- |
@@ -15,7 +14,7 @@
 | 同上，**在浏览器内由页面自己请求** | ✅ 可用 |
 | `yt-dlp` | 报 `Fresh cookies (are) needed`（缺 JS 签名，喂 cookie 修不好） |
 
-**可用做法**：`fetch_douyin.py` —— 用 Playwright 打开作品页，监听 `douyinvod.com` 的 200/206 响应，取 `media-audio` 流。
+可用 `ingest.py run "<抖音分享链接>"` 自动处理。当媒体网址能和播放器核对时优先采用，否则仅选择单一候选并保留待核对状态。
 
 > 结论来自 [douyin-api-bypass](https://github.com/yangyanlu06/douyin-api-bypass)、[douyin-ai-video-downloader](https://github.com/Awake118/douyin-ai-video-downloader) 与本项目实测；yt-dlp 失败原因见 [MisakaNet 教训](https://github.com/Ikalus1988/MisakaNet/blob/main/lessons/contrib/douyin-share-link-defeats-automated-extractors-send-file-not-link.md)。
 
@@ -23,11 +22,11 @@
 
 **两个坑**：
 - `<video>.src` 是 `blob:`（MSE），不能直接下
-- 页面若混入 related 信息流，会抓到别的视频；按 ID/时长过滤
+- 页面可能同时请求多个作品的媒体。失败时可改走已授权的本地文件。
 
 ## B站
 
-**结论：不需要官方字幕，自己转更省。**
+B 站入口优先使用符合所选语言和时长范围的字幕，可用 `?p=2` 指定分 P。
 
 | 路线 | 结果 |
 | --- | --- |
@@ -35,13 +34,13 @@
 | `yt-dlp --cookies-from-browser edge` 取 AI 字幕 | ❌ `Failed to decrypt with DPAPI`（新版 Chromium cookie 加密） |
 | Bili23 扩展导出 SRT | ✅ 但要 GUI 手动；AI 字幕需登录态 |
 
-**推荐**：yt-dlp 取音轨 → `transcribe.py --srt --simplify`。实测 27× 实时，术语（OTK/5DS/FTK）识别正确。
+缺字幕时统一入口会尝试只取音轨并本地转写。已导出的平台字幕可直接输入 `ingest.py run`。
 
 > 取流用 [yt-dlp](https://github.com/yt-dlp/yt-dlp)；字幕导出链路参考 [Bili23-Downloader](https://github.com/Bili23-Dev/Bili23-Downloader)。
 
 ## 知乎
 
-**结论：匿名全封，必须用你自己登录的浏览器。**
+遇到 403 时，优先使用用户已有的知乎 Markdown 或单篇文章 ZIP。
 
 实测 5 种匿名方式全部 403 `40362`：trafilatura、headless、headed、移动 UA、`api/v4`。
 唯一稳的：**知乎导出器扩展**（在你自己浏览器里点导出）→ `ingest_zhihu.py`。
@@ -54,8 +53,16 @@
 
 `fetch_web.py`：trafilatura 直抽（正文 + 图片）。
 - 公开博客/公众号：一般一次成（实测 226 段 / 8059 字）
-- 登录墙：加 `--profile <浏览器配置目录>` 走 Playwright
-- 图文帖：图片落盘，印刷体文字走 OCR；**板书/手写/图表 OCR 会出乱码**，改用视觉模型
+- 已授权页面可使用专门的浏览器配置。遇到无法访问的内容时可提供导出材料。
+- OCR 附在对应图片记录里。印刷体之外的内容应回看原图。
+
+## 从浏览器提交已打开的页面
+
+```bash
+python scripts/ingest_server.py --origin "https://example.com" --port 8000
+```
+
+接收端只监听本机。客户端向 `/ingest` 提交 `application/json`，字段为 `url`、`html` 和可选的 `title`，并在 `Authorization` 中传入本次运行显示的 Bearer 令牌。`--origin` 可重复设置，用于指定允许提交的浏览器站点。接收端保留图片引用，并将请求限制在 5 MiB。
 
 ## 猫抓 cat-catch（可选）
 

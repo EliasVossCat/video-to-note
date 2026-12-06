@@ -1,234 +1,204 @@
-"""存储管理：视频/音频/证据的生命周期
+"""Manage media explicitly registered for cleanup and back up evidence packages."""
 
-存储位置**可配置**：
-  1. 优先读 `tools/storage_config.json`（{"video_root": "...", "evidence_root": "..."}）
-  2. 其次环境变量 `NOTE_VIDEO_ROOT` / `NOTE_EVIDENCE_ROOT`
-  3. 都没有就用默认：`E:\\学习\\笔记\\视频`
-
-目录约定（默认布局）：
-    <video_root>/incoming/   下载落地（临时，7 天）
-    <video_root>/raw/        原始视频/音轨（7 天）
-    <video_root>/frames/     帧图（按引用保留）
-    research/证据/<name>/    证据包（永久，90 天后打包）
-
-用法：
-    python storage.py status
-    python storage.py plan --days 7
-    python storage.py gc --days 7 --apply
-    python storage.py archive --days 90
-    python storage.py init                 # 建目录
-    python storage.py status --root D:/x   # 临时换根
-
-规则见 docs：research/存储与清理设计-v1.md
-"""
 import argparse
 import json
+import math
 import os
-import shutil
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import paths  # noqa: E402
+import paths
+import evidence
+from file_ops import locked, write_json
 
-BASE = Path(__file__).resolve().parent
-CONFIG_FILE = paths.CONFIG_FILE
-DEFAULT_VIDEO_ROOT = ""
-RAW_EXT = {".mp4", ".mkv", ".webm", ".mov", ".flv", ".ts", ".m4a", ".mp3", ".wav", ".flac"}
-
-# 云析的下载目录：配置为空时沿用它的实际落点 D:\down
-YUNX_FALLBACK = Path.home() / "Downloads"
-LEGACY_DIRS = [Path.home() / "Downloads"]
+RAW_EXT = {".mp4", ".mkv", ".webm", ".mov", ".flv", ".ts", ".m4a", ".mp3", ".wav", ".flac", ".aac", ".ogg"}
+MANIFEST = ".cleanup.json"
 
 
-def yunx_dir(cfg) -> Path:
-    """云析下载目录：配置了就用配置，留空沿用 D:\\down（实测落点）。"""
-    raw = (cfg.get("yunx_download_dir") or "").strip()
-    if raw:
-        return Path(raw)
-    yx = paths.get("yunx_download_dir") or ""
-    return Path(yx) if yx else YUNX_FALLBACK
-
-
-def load_config(cli_root: str | None = None) -> dict:
+def roots(root=None):
     cfg = paths.load()
-    if os.environ.get("NOTE_VIDEO_ROOT"):
-        cfg["video_root"] = os.environ["NOTE_VIDEO_ROOT"]
-    if os.environ.get("NOTE_EVIDENCE_ROOT"):
-        cfg["evidence_root"] = os.environ["NOTE_EVIDENCE_ROOT"]
-    if cli_root:
-        cfg["video_root"] = cli_root
-    return cfg
+    media = root or os.getenv("NOTE_VIDEO_ROOT") or cfg["video_root"] or paths.HOME / "media"
+    evidence = os.getenv("NOTE_EVIDENCE_ROOT") or cfg["evidence_root"] or paths.HOME / "evidence"
+    return Path(os.path.abspath(Path(media).expanduser())), Path(os.path.abspath(Path(evidence).expanduser()))
 
 
-def video_root(cfg) -> Path:
-    return paths.video_root()
+def managed_media(root, path):
+    """Resolve a regular file without traversing links inside the managed tree."""
+    path = Path(os.path.abspath(path))
+    rel = path.relative_to(root)
+    if len(rel.parts) < 2 or rel.parts[0] not in {"incoming", "raw"} or path.suffix.lower() not in RAW_EXT:
+        raise ValueError(f"原料须位于项目的 incoming/ 或 raw/：{path}")
+    if root.resolve() != root or path.resolve() != path or path.is_symlink() or not path.is_file():
+        raise ValueError(f"原料不存在或路径包含链接：{path}")
+    return path, rel.as_posix()
 
 
-def evidence_root(cfg) -> Path:
-    return paths.evidence_root()
+def fingerprint(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
 
 
-def raw_dirs(cfg):
-    vr = video_root(cfg)
-    return [vr / "incoming", vr / "raw", yunx_dir(cfg), *LEGACY_DIRS]
+def evidence_file(root, path):
+    path = path.resolve(strict=True)
+    if path.name != "evidence.json" or not path.is_relative_to(root.resolve()):
+        raise ValueError(f"请指定证据根下的 evidence.json：{path}")
+    data = evidence.verify(path.parent, legacy=True)
+    if not (data.get("segments") or data.get("blocks") or data.get("images")):
+        raise ValueError(f"证据中没有可复核的内容：{path}")
+    return path
 
 
-def human(n: float) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
-            return f"{n:.1f}{unit}"
-        n /= 1024
-    return f"{n:.1f}TB"
+def read_manifest(root):
+    manifest = root / MANIFEST
+    if manifest.is_symlink():
+        raise ValueError(f"登记清单不可使用链接：{manifest}")
+    if not manifest.exists():
+        return {}
+    records = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(records, dict):
+        raise ValueError(f"登记清单损坏：{manifest}")
+    return records
 
 
-def scan_raw(cfg, days: float):
+def register(media_root, evidence_root, media, proof):
+    if media_root.resolve() != media_root:
+        raise ValueError("原料根不能是链接，请传实际目录")
+    with locked(media_root):
+        path, rel = managed_media(media_root, media)
+        proof = evidence_file(evidence_root, proof)
+        records = read_manifest(media_root)
+        records[rel] = {"file": fingerprint(path), "evidence": str(proof),
+                        "evidence_sha256": evidence.sha256_file(proof)}
+        write_json(media_root / MANIFEST, records)
+    print(f"[登记] {path} → {proof}")
+
+
+def candidates(media_root, evidence_root, records, days):
     now = time.time()
-    rows = []
-    for root in raw_dirs(cfg):
-        if not root.exists():
-            continue
-        for p in root.rglob("*"):
-            if not p.is_file() or p.suffix.lower() not in RAW_EXT:
-                continue
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            age = (now - st.st_mtime) / 86400
-            rows.append({"path": p, "size": st.st_size, "age_days": age, "expired": age >= days})
-    return rows
-
-
-def scan_evidence(cfg):
-    er = evidence_root(cfg)
-    rows = []
-    if not er.exists():
-        return rows
-    for d in sorted(er.iterdir()):
-        if not d.is_dir():
-            continue
-        size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
-        rows.append({"dir": d, "size": size, "evidence": (d / "evidence.json").exists(),
-                     "age_days": (time.time() - d.stat().st_mtime) / 86400})
-    return rows
-
-
-def cmd_init(args):
-    cfg = load_config(args.root)
-    vr = video_root(cfg)
-    for sub in ("incoming", "raw", "frames"):
-        (vr / sub).mkdir(parents=True, exist_ok=True)
-        print(f"[ok] {vr / sub}")
-    evidence_root(cfg).mkdir(parents=True, exist_ok=True)
-    print(f"[ok] {evidence_root(cfg)}")
-    return 0
-
-
-def cmd_status(args):
-    cfg = load_config(args.root)
-    raw = scan_raw(cfg, 7)
-    ev = scan_evidence(cfg)
-    rt = sum(r["size"] for r in raw)
-    et = sum(r["size"] for r in ev)
-    yd = yunx_dir(cfg)
-    ysrc = "配置" if (cfg.get("yunx_download_dir") or "").strip() else "留空→沿用默认"
-    print(f"存储根：{video_root(cfg)}")
-    print(f"证据根：{evidence_root(cfg)}")
-    print(f"云析下载目录：{yd}（{ysrc}）\n")
-    print(f"原始媒体：{len(raw)} 个文件，{human(rt)}")
-    for r in sorted(raw, key=lambda x: -x["size"])[:5]:
-        print(f"  {human(r['size']):>8}  {r['age_days']:5.1f}天  {r['path']}")
-    print(f"\n证据包：{len(ev)} 个目录，{human(et)}")
-    for r in sorted(ev, key=lambda x: -x["size"])[:5]:
-        flag = "" if r["evidence"] else "  ⚠️ 缺 evidence.json"
-        print(f"  {human(r['size']):>8}  {r['age_days']:5.1f}天  {r['dir'].name}{flag}")
-    print(f"\n合计：{human(rt + et)}")
-    return 0
-
-
-def cmd_plan(args):
-    cfg = load_config(args.root)
-    raw = [r for r in scan_raw(cfg, args.days) if r["expired"]]
-    if not raw:
-        print(f"没有超过 {args.days} 天的原始媒体")
-        return 0
-    total = sum(r["size"] for r in raw)
-    print(f"可清理 {len(raw)} 个，释放 {human(total)}：")
-    for r in sorted(raw, key=lambda x: -x["size"]):
-        print(f"  {human(r['size']):>8}  {r['age_days']:5.1f}天  {r['path']}")
-    print("\n（默认只看不删；确认后加 --apply）")
-    return 0
-
-
-def cmd_gc(args):
-    cfg = load_config(args.root)
-    raw = [r for r in scan_raw(cfg, args.days) if r["expired"]]
-    if not raw:
-        print(f"没有超过 {args.days} 天的原始媒体")
-        return 0
-    total = sum(r["size"] for r in raw)
-    if not args.apply:
-        print(f"[dry-run] 会删 {len(raw)} 个，释放 {human(total)}；加 --apply 执行")
-        for r in sorted(raw, key=lambda x: -x["size"])[:10]:
-            print(f"  {human(r['size']):>8}  {r['path']}")
-        return 0
-    freed = failed = 0
-    log = []
-    for r in raw:
+    for rel, entry in records.items():
         try:
-            r["path"].unlink()
-            freed += r["size"]
-            log.append({"deleted": str(r["path"]), "bytes": r["size"],
-                        "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
-        except OSError:
-            failed += 1
-    er = evidence_root(cfg)
-    er.mkdir(parents=True, exist_ok=True)
-    with (er / "gc-log.jsonl").open("a", encoding="utf-8") as fh:
-        for row in log:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    print(f"[done] 删除 {len(log)} 个，释放 {human(freed)}，失败 {failed}")
-    return 0
-
-
-def cmd_archive(args):
-    cfg = load_config(args.root)
-    old = [r for r in scan_evidence(cfg) if r["age_days"] >= args.days and r["evidence"]
-           and not (r["dir"].parent / (r["dir"].name + ".zip")).exists()]
-    if not old:
-        print(f"没有超过 {args.days} 天、且未打包的证据目录")
-        return 0
-    for r in old:
-        zp = r["dir"].parent / (r["dir"].name + ".zip")
-        if not args.apply:
-            print(f"[dry-run] 会打包 {r['dir'].name} -> {zp.name}（{human(r['size'])}）")
+            path, _ = managed_media(media_root, media_root / rel)
+            actual = fingerprint(path)
+            if actual != entry["file"] or (now - actual[3] / 1e9) / 86400 < days:
+                continue
+            path_to_evidence = evidence_file(evidence_root, Path(entry["evidence"]))
+            if evidence.sha256_file(path_to_evidence) != entry["evidence_sha256"]:
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
             continue
-        with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in r["dir"].rglob("*"):
-                if f.is_file():
-                    z.write(f, f.relative_to(r["dir"]))
-        shutil.rmtree(r["dir"])
-        print(f"[ok] {r['dir'].name} -> {zp.name}")
+        yield rel, path, actual
+
+
+def cleanup(media_root, evidence_root, args):
+    apply = args.cmd == "gc" and args.apply
+    if apply and media_root.exists():
+        if media_root.resolve() != media_root:
+            raise ValueError("原料根不能是链接，请传实际目录")
+        with locked(media_root):
+            records = read_manifest(media_root)
+            failed = 0
+            removed = []
+            for rel, path, snapshot in list(candidates(media_root, evidence_root, records, args.days)):
+                try:
+                    managed_media(media_root, path)
+                    if fingerprint(path) != snapshot:
+                        continue
+                    proof = evidence_file(evidence_root, Path(records[rel]["evidence"]))
+                    if evidence.sha256_file(proof) != records[rel]["evidence_sha256"]:
+                        continue
+                    path.unlink()
+                except (OSError, ValueError) as error:
+                    print(f"[失败] {path}：{error}", file=sys.stderr)
+                    failed += 1
+                    continue
+                del records[rel]
+                removed.append({"deleted": str(path), "bytes": snapshot[2], "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            if removed:
+                write_json(media_root / MANIFEST, records)
+                evidence_root.mkdir(parents=True, exist_ok=True)
+                with (evidence_root / "gc-log.jsonl").open("a", encoding="utf-8") as log:
+                    for row in removed:
+                        print(json.dumps(row, ensure_ascii=False), file=log)
+            print(f"[清理] 删除 {len(removed)} 个已登记原料，失败 {failed} 个")
+            return int(bool(failed))
+    rows = list(candidates(media_root, evidence_root, read_manifest(media_root), args.days))
+    print(f"[预览] {len(rows)} 个已登记原料可清理")
+    for _, path, _ in rows:
+        print(f"  {path}")
     return 0
+
+
+def archive(root, days, apply):
+    if not root.is_dir():
+        return
+    for directory in sorted(root.iterdir()):
+        if directory.is_symlink() or directory.resolve() != directory.absolute() or not directory.is_dir():
+            continue
+        if not (directory / "evidence.json").is_file() or time.time() - directory.stat().st_mtime < days * 86400:
+            continue
+        target = directory.with_name(f"{directory.name}.zip")
+        if target.exists():
+            continue
+        print(f"[{'备份' if apply else '预览'}] {directory.name} → {target.name}")
+        if not apply:
+            continue
+        with locked(root):
+            if target.exists():
+                continue
+            with tempfile.TemporaryDirectory(dir=root, prefix=".archive-") as tmp:
+                draft = Path(tmp) / target.name
+                with zipfile.ZipFile(draft, "w", zipfile.ZIP_DEFLATED) as bundle:
+                    for file in directory.rglob("*"):
+                        if file.is_file() and file.resolve() == file.absolute():
+                            bundle.write(file, file.relative_to(directory))
+                with zipfile.ZipFile(draft) as bundle:
+                    if "evidence.json" not in bundle.namelist() or bundle.testzip() is not None:
+                        raise ValueError(f"归档校验失败：{target}")
+                draft.replace(target)
+
+
+def nonnegative(text):
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError("天数须为非负有限数")
+    return value
 
 
 def main():
-    ap = argparse.ArgumentParser(
-        epilog="示例：storage.py status | storage.py gc --days 7 --apply | storage.py archive --days 90")
-    ap.add_argument("--root", help="临时覆盖视频根目录")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("init").set_defaults(fn=cmd_init)
-    sub.add_parser("status").set_defaults(fn=cmd_status)
-    p_plan = sub.add_parser("plan"); p_plan.add_argument("--days", type=float, default=7); p_plan.set_defaults(fn=cmd_plan)
-    p_gc = sub.add_parser("gc"); p_gc.add_argument("--days", type=float, default=7); p_gc.add_argument("--apply", action="store_true"); p_gc.set_defaults(fn=cmd_gc)
-    p_ar = sub.add_parser("archive"); p_ar.add_argument("--days", type=float, default=90); p_ar.add_argument("--apply", action="store_true"); p_ar.set_defaults(fn=cmd_archive)
-    args = ap.parse_args()
-    return args.fn(args)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", help="临时覆盖原料根目录")
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("init")
+    commands.add_parser("status")
+    reg = commands.add_parser("register", help="登记可清理的原料及对应证据包")
+    reg.add_argument("media", type=Path)
+    reg.add_argument("--evidence", required=True, type=Path)
+    for command, days in (("plan", 7), ("gc", 7), ("archive", 90)):
+        sub = commands.add_parser(command)
+        sub.add_argument("--days", type=nonnegative, default=days)
+        if command != "plan":
+            sub.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    media, evidence = roots(args.root)
+    try:
+        if args.cmd == "init":
+            for directory in (media / "incoming", media / "raw", media / "frames", evidence):
+                directory.mkdir(parents=True, exist_ok=True)
+                print(f"[目录] {directory}")
+        elif args.cmd == "status":
+            print(f"原料根：{media}\n证据根：{evidence}\n已登记原料：{len(read_manifest(media))}")
+        elif args.cmd == "register":
+            register(media, evidence, args.media, args.evidence)
+        elif args.cmd == "archive":
+            archive(evidence, args.days, args.apply)
+        else:
+            return cleanup(media, evidence, args)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"存储操作失败：{error}\n")
+    return 0
 
 
 if __name__ == "__main__":

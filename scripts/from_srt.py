@@ -1,4 +1,4 @@
-"""SRT 字幕 -> evidence.json（平台字幕或用户自备字幕）
+"""SRT / WebVTT 字幕 -> evidence.json（平台字幕或用户自备字幕）
 
 有些来源拿不到音轨、只有字幕文件：
 - B站 UP 主上传的 CC 字幕（用 Bili23 导出 SRT）
@@ -10,29 +10,33 @@
     python scripts/from_srt.py 字幕.srt --out-dir out --title "课程第 3 讲"
 """
 import argparse
-import json
+import hashlib
 import re
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import paths  # noqa: E402
+import evidence
+from file_ops import write_bytes
 
-STAMP = r"(\d+):(\d{2}):(\d{2})[,.](\d{3})"
+STAMP = r"(?:(\d+):)?([0-5]\d):([0-5]\d)[,.](\d{3})"
 
 
 def to_sec(h, m, s, ms):
-    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
 
 
 def parse_srt(text: str):
     rows = []
     text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-    for block in re.split(r"\n\s*\n", text.strip()):
+    is_vtt = text.startswith(("WEBVTT\n", "WEBVTT ", "WEBVTT\t"))
+    if is_vtt:
+        _, _, text = text.partition("\n\n")
+    for block in re.split(r"\n[ \t]*\n", text.strip()):
         lines = [ln for ln in block.split("\n") if ln.strip()]
         if not lines:
             continue
-        if lines[0].strip().isdigit():
+        if is_vtt and re.match(r"^(?:STYLE|REGION|NOTE)(?:\s|$)", lines[0]):
+            continue
+        if lines[0].strip().isdigit() or (is_vtt and "-->" not in lines[0]):
             lines = lines[1:]
         if not lines:
             continue
@@ -43,54 +47,61 @@ def parse_srt(text: str):
         end = to_sec(*m.group(5, 6, 7, 8))
         if end < start:
             raise ValueError("字幕结束早于开始")
-        content = " ".join(lines[1:]).strip()
+        content = "\n".join(lines[1:]).strip()
         if content:
-            rows.append({"start": round(start, 2), "end": round(end, 2),
+            rows.append({"start": round(start, 3), "end": round(end, 3),
                          "text": content, "needs_review": False})
     return rows
 
 
+def ingest(src, directory, *, url=None, title=None, language="zh", duration=None,
+           method="provided-subtitles", subtitles=False):
+    with src.open("rb") as stream:
+        raw = stream.read(10 * 1024 * 1024 + 1)
+    if len(raw) > 10 * 1024 * 1024:
+        raise ValueError("字幕超过 10 MiB，请分割后导入")
+    content = raw.decode("utf-8-sig")
+    rows = parse_srt(content)
+    if not rows:
+        raise ValueError("字幕里没有可用文本")
+    ext = ".vtt" if content.startswith("WEBVTT") else ".srt"
+    sha = hashlib.sha256(raw).hexdigest()
+    name = f"source-{sha[:16]}{ext}"
+    directory.mkdir(parents=True, exist_ok=True)
+    write_bytes(directory / name, raw)
+    return evidence.publish(directory, {
+        "title": title or src.stem,
+        "part_title": None,
+        "author": None,
+        "url": url,
+        "duration": duration,
+        "language": language,
+        "method": method,
+        "input_sha256": sha,
+        "source_subtitle": name,
+        "segments": rows,
+        "coverage": {"status": "unknown", "reason": "字幕只记录可见字幕区间，无法确认全部内容已覆盖"},
+    }, input_path=src, subtitles=subtitles)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("srt")
+    ap.add_argument("subtitle")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--source-url", default="")
     ap.add_argument("--title", default="")
     ap.add_argument("--language", default="zh")
+    ap.add_argument("--duration", type=float, help="已知媒体总时长（秒），缺省为未知")
+    ap.add_argument("--srt", action="store_true", help="同时保存标准 SRT")
     args = ap.parse_args()
 
-    src = Path(args.srt)
-    if not src.exists():
-        raise SystemExit(f"字幕不存在：{src}")
-    rows = parse_srt(src.read_text(encoding="utf-8", errors="replace"))
-    if not rows:
-        raise SystemExit("字幕里没有可用文本（检查编码是否 UTF-8）")
-
-    out = Path(args.out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    duration = rows[-1]["end"]
-    url = args.source_url
-    key = paths.key_for_url(url) if url else f"web:{abs(hash(str(src))) % 10**12:012x}"
-
-    evidence = {
-        "title": args.title or src.stem,
-        "part_title": None,
-        "author": None,
-        "url": url or None,
-        "source_key": key,
-        "duration": duration,
-        "language": args.language,
-        "method": "provided-subtitles",
-        "segments": rows,
-        "stats": {"segments": len(rows),
-                  "chars": sum(len(r["text"]) for r in rows),
-                  "needs_review": sum(1 for r in rows if r["needs_review"])},
-    }
-    (out / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=1), encoding="utf-8")
-    (out / "transcript.txt").write_text(
-        "".join(f"[{r['start']:7.2f}-{r['end']:7.2f}] {r['text']}\n" for r in rows), encoding="utf-8")
-    print(f"[done] {len(rows)} 段 / {evidence['stats']['chars']} 字 / 末条 {duration:.1f}s")
-    print(f"       -> {out / 'evidence.json'}")
+    try:
+        result = ingest(Path(args.subtitle), Path(args.out_dir), url=args.source_url, title=args.title,
+                        language=args.language, duration=args.duration, subtitles=args.srt)
+    except (OSError, ValueError) as error:
+        ap.exit(1, f"字幕导入失败：{error}\n")
+    print(f"[done] {result['stats']['segments']} 段 / 末条 {result['transcript_end']:.3f}s")
+    print(f"       -> {Path(args.out_dir) / 'evidence.json'}")
 
 
 if __name__ == "__main__":

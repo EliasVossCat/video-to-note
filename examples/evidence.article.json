@@ -3,7 +3,6 @@
   "title": "示例：一篇带图的技术文章",
   "author": "示例作者",
   "url": "https://example.com/post/demo",
-  "source_key": "web:demo11111111",
   "content_type": "article",
   "published_at": "2026-06-11T15:02:19.000Z",
   "method": "zhihu-exporter",
@@ -18,8 +17,39 @@
     "如果边缘发白，多半是颜色空间没关；如果接缝明显，检查 UV 偏移。"
   ],
   "images": [
-    { "src": "assets/image-001.png", "local": "assets/image-001.png", "ocr_text": "" },
-    { "src": "assets/image-002.jpg", "local": "assets/image-002.jpg", "ocr_text": "示例：图内文字经 OCR 抽取后放在这里" }
+    {
+      "src": "https://example.com/assets/image-001.png",
+      "local": null,
+      "ocr_text": ""
+    },
+    {
+      "src": "https://example.com/assets/image-002.jpg",
+      "local": null,
+      "ocr_text": "示例：图内文字经 OCR 抽取后放在这里"
+    }
   ],
-  "stats": { "chars": 168, "blocks": 7, "images": 2, "ocr_hit": 1 }
+  "stats": {
+    "blocks": 8,
+    "chars": 163,
+    "images": 2,
+    "ocr_hit": 1
+  },
+  "captured_at": "2026-12-06T00:00:00+00:00",
+  "coverage": {
+    "status": "unknown",
+    "reason": "虚构示例只演示图文格式"
+  },
+  "schema_version": 2,
+  "source_key": "web:790cf8104307",
+  "block_ids": [
+    "blk-75dca1bd425041ee-1",
+    "blk-5c2db779c167eb48-1",
+    "blk-e614efcdcc649add-1",
+    "blk-57a3c6a873ee0b0e-1",
+    "blk-b64c9217ad7d7cc9-1",
+    "blk-6228596111f253bb-1",
+    "blk-a72927e3a5ffa0d2-1",
+    "blk-ebe74f85dd38eabb-1"
+  ],
+  "revision": "c04b6e355df5e61ad55234d820e07510b8c9d594265fc1afb79fc4c17190bad0"
 }

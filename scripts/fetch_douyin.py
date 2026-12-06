@@ -15,11 +15,14 @@
 # 出处与致谢：方案参考 yangyanlu06/douyin-api-bypass、Awake118/douyin-ai-video-downloader；失败症状见 Ikalus1988/MisakaNet 的教训记录。
 # 完整列表见 ACKNOWLEDGEMENTS.md
 import argparse
-import json
 import re
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
+
+import evidence
+from file_ops import write_json
 
 # Windows 控制台默认不是 UTF-8，打印 ✓/✗ 会崩；统一切成 UTF-8（不改变管道输出）
 import sys as _sys
@@ -35,10 +38,27 @@ MEDIA_HINT = ("douyinvod.com", "zjcdn.com", "douyinpic.com")
 
 
 def parse_id(text: str) -> str:
-    m = re.search(r"/video/(\d{15,25})", text) or re.search(r"(\d{15,25})", text)
+    m = re.fullmatch(r"(\d{15,25})", text.strip()) or re.fullmatch(r"/video/(\d{15,25})/?", urlsplit(text).path)
     if not m:
-        raise SystemExit(f"认不出版本 ID：{text}")
+        raise ValueError("找不到抖音作品 ID")
     return m.group(1)
+
+
+def work_url(text):
+    if re.fullmatch(r"\d{15,25}", text.strip()):
+        return f"https://www.douyin.com/video/{parse_id(text)}"
+    match = re.search(r"https?://[^\s<>\"'，。；！）】]+", text)
+    if match is None:
+        raise ValueError("请提供抖音作品 ID、作品链接或分享文本")
+    url = match[0].rstrip(").,!")
+    host = urlsplit(url).hostname
+    if host == "v.douyin.com":
+        evidence.source_url(url)
+        return url
+    if host not in {"www.douyin.com", "douyin.com"}:
+        raise ValueError("请提供抖音官方作品链接")
+    evidence.source_url(url)
+    return f"https://www.douyin.com/video/{parse_id(url)}"
 
 
 def capture(url: str, headless=True, wait_ms=12000):
@@ -53,7 +73,8 @@ def capture(url: str, headless=True, wait_ms=12000):
 
         def on_response(resp):
             u = resp.url
-            if any(h in u for h in MEDIA_HINT) and resp.status in (200, 206):
+            host = urlsplit(u).hostname or ""
+            if any(host == h or host.endswith("." + h) for h in MEDIA_HINT) and resp.status in (200, 206):
                 if u not in hits:
                     hits.append(u)
 
@@ -61,29 +82,56 @@ def capture(url: str, headless=True, wait_ms=12000):
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
         page.wait_for_timeout(wait_ms)
         title = (page.title() or "")[:120]
-        # 混入 related 流：只保留页面主视频附近的（用时长/标题无法区分时，取最早出现的 audio）
+        resolved = page.url
+        player = page.locator("video").evaluate_all(
+            "items => items.length === 1 ? {url: items[0].currentSrc, duration: Number.isFinite(items[0].duration) ? items[0].duration : null} : {}")
         browser.close()
-    return hits, title
+    return hits, title, resolved, player
 
 
-def pick(hits):
-    audio = [u for u in hits if "media-audio" in u]
-    video = [u for u in hits if "media-video" in u or "avc1" in u]
-    return (audio[0] if audio else (video[0] if video else None),
-            "audio" if audio else ("video" if video else None))
+def pick(hits, player_url=""):
+    candidates = {"audio": {}, "video": {}}
+    player = urlsplit(player_url or "")
+    for url in hits:
+        parts = urlsplit(url)
+        if player.scheme in {"http", "https"} and parts._replace(fragment="") == player._replace(fragment=""):
+            return url, "video", "player_url"
+        hint = parts.path + "?" + parts.query
+        kind = "audio" if "media-audio" in hint else "video" if ("media-video" in hint or "avc1" in hint) else None
+        if kind:
+            candidates[kind][parts._replace(fragment="")] = url
+    for kind in ("audio", "video"):
+        matches = candidates[kind]
+        if len(matches) == 1:
+            return next(iter(matches.values())), kind, "single_candidate"
+        if matches:
+            break
+    return None, None, None
 
 
 def download(url: str, dest: Path, referer="https://www.douyin.com/"):
     import urllib.request
 
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": referer})
-    with urllib.request.urlopen(req, timeout=120) as r, dest.open("wb") as fh:
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            fh.write(chunk)
-    return dest.stat().st_size
+    partial = dest.with_suffix(".part")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r, partial.open("wb") as fh:
+            received = r.headers.get("Content-Length")
+            if r.headers.get_content_type().startswith("text/") or r.headers.get_content_type() == "application/json":
+                raise ValueError("返回内容不是媒体")
+            if r.status == 206:
+                interval = re.fullmatch(r"bytes 0-(\d+)/(\d+)", r.headers.get("Content-Range", ""))
+                if interval is None or int(interval[1]) + 1 != int(interval[2]):
+                    raise ValueError("服务器只返回了媒体的一部分")
+            while chunk := r.read(1 << 20):
+                fh.write(chunk)
+        size = partial.stat().st_size
+        if size == 0 or (received is not None and size != int(received)):
+            raise ValueError("下载大小与声明不符")
+        partial.replace(dest)
+        return size
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def main():
@@ -94,33 +142,40 @@ def main():
     ap.add_argument("--wait-ms", type=int, default=12000)
     args = ap.parse_args()
 
-    aweme_id = parse_id(args.target)
+    try:
+        url = work_url(args.target)
+    except ValueError as error:
+        ap.exit(2, f"抖音链接无效：{error}\n")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    url = f"https://www.douyin.com/video/{aweme_id}"
-
     for headless in ([False] if args.headed else [True, False]):
         print(f"[open] {url} headless={headless}", flush=True)
         try:
-            hits, title = capture(url, headless=headless, wait_ms=args.wait_ms)
+            hits, title, resolved, player = capture(url, headless=headless, wait_ms=args.wait_ms)
+            canonical = work_url(resolved)
+            aweme_id = parse_id(canonical)
+            if urlsplit(url).hostname != "v.douyin.com" and parse_id(url) != aweme_id:
+                raise ValueError("打开的页面与请求作品不一致")
         except Exception as error:
-            print(f"[open] 失败 {type(error).__name__}: {error}", flush=True)
+            print(f"[open] 失败 {type(error).__name__}，请检查作品链接或运行 setup.py playwright", flush=True)
             continue
         print(f"[hits] {len(hits)} 条媒体请求 | 标题: {title[:40]}", flush=True)
-        target, kind = pick(hits)
+        target, kind, match = pick(hits, player.get("url"))
         if not target:
+            print("[hits] 无法可靠选择媒体，可能有多个作品请求", flush=True)
             continue
         suffix = ".m4a" if kind == "audio" else ".mp4"
         dest = out / (f"audio{suffix}" if kind == "audio" else f"video{suffix}")
         try:
             size = download(target, dest)
         except Exception as error:
-            print(f"[download] 失败 {type(error).__name__}: {error}（签名可能已过期）", flush=True)
+            print(f"[download] 失败 {type(error).__name__}，请提供可播放的原片或音轨", flush=True)
             continue
-        meta = {"aweme_id": aweme_id, "page": url, "title": title, "kind": kind,
-                "file": str(dest), "bytes": size, "url": target,
+        meta = {"aweme_id": aweme_id, "page": canonical, "title": title, "kind": kind,
+                "file": dest.name, "bytes": size, "media_match": match,
+                "expected_duration": player.get("duration"),
                 "captured_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        (out / "capture.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(out / "capture.json", meta)
         print(f"[done] {kind} -> {dest} ({size/1048576:.1f}MB)", flush=True)
         return 0
 

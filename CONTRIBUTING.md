@@ -26,6 +26,7 @@ cd video-to-note
 python -m pip install -r requirements.txt
 python scripts/doctor.py          # 应该能跑，缺模型不算失败
 python tests/smoke.py             # 不下载模型也能过的冒烟测试
+python tests/regression.py        # 用临时材料验证导入、重跑和文件操作
 ```
 
 模型（1.6GB）只在真正转写时需要：

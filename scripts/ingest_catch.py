@@ -14,8 +14,6 @@
 # 出处与致谢：配置项与推送协议读自 xifangczy/cat-catch（GPL-3.0）；本项目只消费其输出，未复制代码。
 # 完整列表见 ACKNOWLEDGEMENTS.md
 import argparse
-import hashlib
-import json
 import re
 import subprocess
 import sys
@@ -23,10 +21,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import paths  # noqa: E402
+import evidence
 
 BASE = Path(__file__).resolve().parent
 TRANSCRIBE = Path(__file__).resolve().parent / "transcribe.py"
@@ -43,43 +38,49 @@ def guess_ext(url: str) -> str:
     return ".mp4"
 
 
-def source_key(url: str) -> str:
-    m = re.search(r"/video/(\d{15,25})", url)
-    if m:
-        return f"douyin:{m.group(1)}"
-    m = re.search(r"(BV[0-9A-Za-z]{10})", url)
-    if m:
-        return f"bilibili:{m.group(1)}:p1"
-    return f"web:{hashlib.sha1(url.encode()).hexdigest()[:12]}"
-
-
 def download(url: str, dest: Path, referer: str = "", cookie: str = "") -> int:
+    evidence.source_url(url)
     headers = {"User-Agent": UA, "Accept": "*/*", "Range": "bytes=0-"}
-    if referer:
-        headers["Referer"] = referer
-    if cookie:
-        headers["Cookie"] = cookie
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as r, dest.open("wb") as fh:
-        ctype = (r.headers.get("Content-Type") or "").lower()
-        if ctype.startswith(("text/", "application/json")) or "html" in ctype:
-            raise ValueError(f"返回的不是媒体（Content-Type={ctype}），可能是防盗链/错误页")
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            fh.write(chunk)
-    return dest.stat().st_size
+    if referer:
+        req.add_unredirected_header("Referer", referer)
+    if cookie:
+        req.add_unredirected_header("Cookie", cookie)
+    partial = dest.with_suffix(".part")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r, partial.open("wb") as fh:
+            ctype = r.headers.get_content_type()
+            expected = r.headers.get("Content-Length")
+            if ctype.startswith("text/") or ctype == "application/json":
+                raise ValueError(f"返回的不是媒体（{ctype}）")
+            if r.status == 206:
+                interval = re.fullmatch(r"bytes 0-(\d+)/(\d+)", r.headers.get("Content-Range", ""))
+                if interval is None or int(interval[1]) + 1 != int(interval[2]):
+                    raise ValueError("服务器只返回了媒体的一部分")
+            while chunk := r.read(1 << 20):
+                fh.write(chunk)
+        size = partial.stat().st_size
+        if not size or (expected is not None and size != int(expected)):
+            raise ValueError("媒体下载不完整")
+        partial.replace(dest)
+        return size
+    finally:
+        partial.unlink(missing_ok=True)
 
 
-def transcribe(media: Path, out: Path, model: str) -> dict:
+def transcribe(media: Path, out: Path, model, *, title, url):
     cmd = [sys.executable, str(TRANSCRIBE), str(media), "--out-dir", str(out),
-           "--model", model, "--device", "auto", "--srt", "--simplify"]
+           "--device", "auto", "--srt", "--simplify", "--method", "catcatch+local-asr"]
+    if model:
+        cmd.extend(["--model", model])
+    if title:
+        cmd.extend(["--title", title])
+    if url:
+        cmd.extend(["--source-url", url])
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=3600)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "")[-400:])
-    return json.loads((out / "evidence.json").read_text(encoding="utf-8"))
 
 
 def main():
@@ -88,8 +89,9 @@ def main():
     ap.add_argument("--referer", default="")
     ap.add_argument("--cookie", default="")
     ap.add_argument("--title", default="")
+    ap.add_argument("--source-url", help="原始作品页面，可用于生成稳定的来源键")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--model", default="turbo")
+    ap.add_argument("--model")
     ap.add_argument("--no-transcribe", action="store_true", help="只下载，不转写")
     args = ap.parse_args()
 
@@ -97,14 +99,14 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     media = out / f"media{guess_ext(args.url)}"
 
-    print(f"[get ] {args.url[:110]}", flush=True)
+    print("[get ] 下载所选媒体", flush=True)
     try:
         size = download(args.url, media, args.referer, args.cookie)
     except urllib.error.HTTPError as e:
         print(f"[fail] HTTP {e.code}（多半是缺 Referer/Cookie 的防盗链）")
         return 2
-    except Exception as e:
-        print(f"[fail] {type(e).__name__}: {e}")
+    except (OSError, ValueError) as error:
+        print(f"[fail] {type(error).__name__}：请检查媒体响应与导出文件", file=sys.stderr)
         return 2
     if size < 10_000:
         print(f"[warn] 只有 {size}B，可能是错误页或防盗链，继续前先确认")
@@ -113,21 +115,11 @@ def main():
     if args.no_transcribe:
         return 0
 
-    ev = transcribe(media, out, args.model)
-    ev.update({
-        "title": args.title or ev.get("title") or media.stem,
-        "url": args.url,
-        "referer": args.referer,
-        "method": "catcatch+local-asr",
-        "source_key": source_key(args.url),
-        "source": "cat-catch",
-    })
-    (out / "evidence.json").write_text(json.dumps(ev, ensure_ascii=False, indent=1), encoding="utf-8")
-    n = len(ev["segments"])
-    print(f"[done] {ev['title'][:30]} | {n} 段 | source_key={ev['source_key']}")
-    if n == 0:
-        print("[warn] 0 段：这段媒体里没有语音（纯音乐/无人声），不是失败")
-        print("       要画面就抽帧：python tools/grab_frames.py", media)
+    try:
+        transcribe(media, out, args.model, title=args.title, url=args.source_url)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        ap.exit(1, f"媒体已保存，转写失败：{error}\n")
+    print(f"[done] {out / 'evidence.json'}")
     return 0
 
 

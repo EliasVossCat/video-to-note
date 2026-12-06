@@ -41,6 +41,9 @@ jobs:
       - name: 结构冒烟测试
         run: python tests/smoke.py
 
+      - name: 本地证据与文件操作回归
+        run: python tests/regression.py
+
       - name: 编译检查
         shell: bash
         run: |
@@ -75,5 +78,14 @@ jobs:
       - name: 准备 base 模型
         run: python scripts/setup.py model --name base
 
-      - name: 推理冒烟（合成 2s 音频，不需要网络）
-        run: python tests/inference_smoke.py --model base --device cpu
+      - name: 安装语音测试工具
+        run: |
+          if ! command -v espeak-ng && ! command -v espeak; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends espeak-ng
+          fi
+
+      - name: 模型推理与证据校验
+        run: |
+          python tests/inference_smoke.py --model base --device cpu
+          python tests/inference_smoke.py --model base --device cpu --speech
