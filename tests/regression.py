@@ -28,6 +28,7 @@ import grab_frames
 import ingest
 import ingest_yunx
 import ingest_zhihu
+import submit_yunx
 import paths
 import storage
 from source_card import CARD_NAME
@@ -234,6 +235,22 @@ class Regressions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "图片"):
             evidence.verify(out)
 
+    def test_web_clipper_template_keeps_capture_method_and_source(self):
+        template = json.loads((SCRIPTS.parent / "examples/web-clipper.json").read_text(encoding="utf-8"))
+        variables = {"{{title}}": "Clipped article",
+                     "{{url}}": "https://zhuanlan.zhihu.com/p/123?utm_source=test",
+                     "{{author}}": "Author", "{{published}}": "2026-12-01"}
+        fields = {prop["name"]: variables.get(prop["value"], prop["value"]) for prop in template["properties"]}
+        lines = [f"{key}: {json.dumps(value)}" for key, value in fields.items()]
+        note = self.file("clipper.md", "\n".join(["---", *lines, "---", "", "The original article."]))
+        out = self.root / "clipped"
+        self.cli("ingest.py", "run", note, "--out-dir", out)
+        result = evidence.verify(out)
+        self.assertEqual(result["method"], "obsidian-web-clipper")
+        self.assertEqual(result["source_key"], "zhihu:article:123")
+        self.assertEqual(result["published_at"], "2026-12-01")
+        self.assertEqual(result["author"], "Author")
+
     def test_web_falls_back_when_first_html_has_no_article(self):
         module = SimpleNamespace(fetch_url=lambda _: "x" * 5000,
                                  extract=lambda source, **_k: "Full body" if source == "rendered" else "")
@@ -276,7 +293,8 @@ class Regressions(unittest.TestCase):
             db.executemany("INSERT INTO download_task VALUES (?,'video_fixture','a.wav',?,3,1,1)",
                            [(1, str(audio)), (2, str(audio))])
         db.close()
-        args = SimpleNamespace(state=self.root / "state.json", model=None, limit=20, dry_run=False, reprocess=None)
+        args = SimpleNamespace(state=self.root / "state.json", model=None, limit=20, dry_run=False,
+                               reprocess=None, source_url=None)
         directory = self.root / "results"
         observed = []
 
@@ -291,6 +309,30 @@ class Regressions(unittest.TestCase):
             self.assertEqual(ingest_yunx.process(args, self.root, directory), 1)
             self.assertEqual(ingest_yunx.process(args, self.root, directory), 0)
         self.assertEqual(observed, ["yunx-1", "yunx-2", "yunx-1"])
+
+    def test_yunx_bridge_sends_bv_and_rejects_unsupported_parts(self):
+        request = submit_yunx.bridge_request(BILI + "?p=1&spm_id_from=test", "", "", 80, "audio")
+        self.assertEqual(request[0], "/bili")
+        self.assertEqual(request[1], {"bvid": "BV1xx411c7mD", "pageUrl": BILI,
+                                     "qn": 80, "mode": "audio", "title": ""})
+        with patch.object(submit_yunx, "discover") as discover:
+            for invalid in ([BILI + "?p=2"], [BILI + "?p="], [BILI, "--watch"]):
+                with patch.object(sys, "argv", ["submit_yunx.py", *invalid]):
+                    with self.assertRaises(SystemExit) as raised:
+                        submit_yunx.main()
+                    self.assertEqual(raised.exception.code, 2)
+            discover.assert_not_called()
+
+    def test_yunx_source_only_attaches_to_the_explicit_task(self):
+        audio = self.file("audio.wav", "synthetic")
+        jobs = [(42, "video_bili", "first.wav", str(audio)), (43, "video_bili", "parallel.wav", str(audio))]
+        args = SimpleNamespace(state=self.root / "state.json", model=None, limit=20, dry_run=False,
+                               reprocess=42, source_url=BILI + "?p=2")
+        directory = self.root / "results"
+        with patch.object(ingest_yunx, "read_jobs", return_value=jobs), patch.object(ingest_yunx, "transcribe") as transcribe:
+            self.assertEqual(ingest_yunx.process(args, self.root, directory), 0)
+            transcribe.assert_called_once_with(audio, directory / "yunx-42", args, title="first", url=BILI + "?p=2")
+        self.cli("ingest_yunx.py", "--db", self.root, "--source-url", BILI, ok=False)
 
     def test_media_selection_avoids_ambiguous_results(self):
         self.assertEqual(fetch_douyin.work_url("分享 https://v.douyin.com/AbC/ 。"), "https://v.douyin.com/AbC/")

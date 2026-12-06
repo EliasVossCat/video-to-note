@@ -1,4 +1,4 @@
-"""Import Markdown or a single article ZIP from the Zhihu exporter."""
+"""Import an article from Markdown or a single-article export ZIP."""
 
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 import evidence
+import paths
 from fetch_web import ocr_images
 from source_card import write_card
 from to_vault import parse_frontmatter
@@ -72,7 +73,8 @@ def collect(raw, root, read_image, out, *, run_ocr=False):
 
 
 def ingest(path: Path, out: Path, *, run_ocr=False, card=False):
-    if path.suffix.lower() == ".zip":
+    zipped = path.suffix.lower() == ".zip"
+    if zipped:
         with zipfile.ZipFile(path) as bundle:
             items = bundle.infolist()
             markdown = [item for item in items if not item.is_dir() and item.filename.lower().endswith(".md")
@@ -106,13 +108,23 @@ def ingest(path: Path, out: Path, *, run_ocr=False, card=False):
 
         metadata, blocks, images = collect(path.read_bytes(), root, read_image, out, run_ocr=run_ocr)
         title = path.stem
+    url = evidence.source_url(metadata.get("source") or metadata.get("url"))
+    if metadata.get("capture_method") == "obsidian-web-clipper":
+        if not url:
+            raise ValueError("Web Clipper 导出缺少 source 原网页地址")
+        method = "obsidian-web-clipper"
+    elif zipped or paths.key_for_url(url).startswith("zhihu:"):
+        method = "zhihu-exporter"
+    else:
+        method = "markdown-file"
+
     result = evidence.publish(out, {
         "title": metadata.get("title") or title,
         "author": metadata.get("author"),
-        "url": metadata.get("source") or metadata.get("url"),
+        "url": url,
         "published_at": metadata.get("published_at"),
         "content_type": metadata.get("content_type", "article"),
-        "method": "zhihu-exporter",
+        "method": method,
         "coverage": {"status": "unknown", "reason": "记录已导入内容，原页面的完整性待核对"},
         "blocks": blocks,
         "images": images,

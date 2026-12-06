@@ -48,16 +48,15 @@ python scripts/ingest.py run 字幕.srt --source-url "https://www.bilibili.com/v
 
 > 取流用 [yt-dlp](https://github.com/yt-dlp/yt-dlp)；字幕导出链路参考 [Bili23-Downloader](https://github.com/Bili23-Dev/Bili23-Downloader)。
 
+外部工具已有音轨或字幕时，直接导入文件即可。以 BiliFlow 0.9.0 和 yt-dlp 对同一公开视频 `BV1xx411c7mD` 做过匿名对照：yt-dlp 在下载音轨时返回 HTTP 403，BiliFlow 在解析阶段返回 HTTP 412。本次两个工具均未生成音轨。BiliFlow 的部分 CDN 修复适用范围见 [上游验证记录](https://github.com/itsVicOC/bilibili-downloader/blob/main/docs/ISSUE33_RANGE_VALIDATION.md)。
+
 ## 知乎
 
 遇到 403 时，优先使用用户已有的知乎 Markdown 或单篇文章 ZIP。
 
-实测 5 种匿名方式全部 403 `40362`：trafilatura、headless、headed、移动 UA、`api/v4`。
-唯一稳的：**知乎导出器扩展**（在你自己浏览器里点导出）→ `ingest_zhihu.py`。
+此前样本的匿名访问返回 403 `40362`。对于浏览器中可正常阅读的文章，可以用知乎导出器扩展导出单篇 ZIP，或用下方 Web Clipper 模板导出 Markdown。
 
 > 导出器：[locense/zhihu-exporter-extension](https://github.com/locense/zhihu-exporter-extension)（⚠️ 未声明 LICENSE）。
-
-`yt-dlp`/脚本直连均不可行（内容页反爬与抖音不同，是 `__zse_ck` + 会话风控）。
 
 ## 任意网页
 
@@ -74,6 +73,16 @@ python scripts/ingest_server.py --origin "https://example.com" --port 8000
 
 接收端只监听本机。客户端向 `/ingest` 提交 `application/json`，字段为 `url`、`html` 和可选的 `title`，并在 `Authorization` 中传入本次运行显示的 Bearer 令牌。`--origin` 可重复设置，用于指定允许提交的浏览器站点。接收端保留图片引用，并将请求限制在 5 MiB。
 
+## 从 Obsidian Web Clipper 导入
+
+在 Web Clipper 的模板设置中导入 [Video to Note 模板](../examples/web-clipper.json)。打开文章后选择模板，将 Markdown 保存到 `Clippings`。模板记录标题、作者、原网页地址和可识别的发布日期。也可在模板设置中调整导出目录。
+
+```bash
+python scripts/ingest.py run "Clippings/文章.md" --card
+```
+
+证据包将采集方式标为 `obsidian-web-clipper`。已在扩展中剪藏的网页可以离线导入；文件中的远程图片保留引用。如需随知乎文章保存本地图片，可使用知乎导出器的单篇文章 ZIP。
+
 ## 猫抓 cat-catch（可选）
 
 > 源码：[xifangczy/cat-catch](https://github.com/xifangczy/cat-catch)（GPL-3.0）。下面几条是我们读源码确认的。
@@ -87,10 +96,15 @@ python scripts/ingest_server.py --origin "https://example.com" --port 8000
 
 > 源码：[tidain/YunX-Desktop](https://github.com/tidain/YunX-Desktop)。桥接协议见其 `BrowserBridgeServer`。
 
-- 桥接：`127.0.0.1:37021–37030`，`GET /ping` **主动返回 token**
-- `POST /video {platform,url,title,pageUrl}` 静默入队
-- 前提：**应用正在运行**（进程被关就探测不到）
-- 下载目录不在注册表/DB 里，默认落在 `D:\down`
+启动云析后，可提交完整 BV 作品链接。云析 1.3.4 的 B 站桥接按 BV 号解析第 1 P。短链可先在浏览器打开。需要第 2 P 或之后的分 P 时，用能选择分 P 的工具导出，再通过统一入口导入。
+
+```bash
+python scripts/submit_yunx.py "https://www.bilibili.com/video/BV1xx411c7mD" --mode audio
+python scripts/ingest_yunx.py --dry-run
+python scripts/ingest_yunx.py --reprocess 42 --source-url "https://www.bilibili.com/video/BV1xx411c7mD"
+```
+
+桥接回包只确认接收请求。下载完成后，用预览输出里的编号和原料路径核对你要导入的文件，再将示例中的 `42` 换成实际任务编号。批量导入按本地文件生成来源键。旧版 `--watch` 生成的编号与链接映射可能错指并发任务，核对后可用 `--reprocess` 和 `--source-url` 重建对应证据。
 
 ## 合规速查
 

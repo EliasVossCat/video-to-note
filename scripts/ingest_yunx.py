@@ -14,7 +14,6 @@ import paths
 from file_ops import locked, write_json
 
 SCRIPTS = Path(__file__).resolve().parent
-SUBMISSIONS = SCRIPTS / "yunx_submissions.json"
 QUERY = """
 SELECT id, platform, fileName, savePath
 FROM download_task
@@ -79,20 +78,19 @@ def process(args, db_dir, out):
         rows.sort(key=lambda row: (state.get(str(row[0]), {}).get("attempted_at", ""), row[0]))
         rows = rows[:args.limit]
     print(f"[云析] 待处理 {len(rows)} 项")
-    submissions = json.loads(SUBMISSIONS.read_text(encoding="utf-8")) if SUBMISSIONS.exists() else {}
     errors = 0
     for tid, platform, filename, save_path in rows:
         path = Path(save_path) if save_path else None
         target = out / f"yunx-{tid}"
         print(f"[{'预览' if args.dry_run else '处理'}] #{tid} {platform} → {target}")
         if args.dry_run:
+            print(f"       原料：{save_path or filename or '路径缺失'}")
             continue
         record = {"attempted_at": datetime.now(timezone.utc).isoformat(), "out": str(target)}
         try:
             if not path or not path.is_file():
                 raise FileNotFoundError("原料文件缺失，请检查云析下载目录")
-            url = (submissions.get(str(tid)) or {}).get("url")
-            transcribe(path, target, args, title=Path(filename).stem if filename else path.stem, url=url)
+            transcribe(path, target, args, title=Path(filename).stem if filename else path.stem, url=args.source_url)
             record["status"] = "done"
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             print(f"[失败] #{tid}：{error}", file=sys.stderr)
@@ -112,9 +110,19 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--limit", default=20, type=int)
     parser.add_argument("--reprocess", help="重跑指定任务", type=int)
+    parser.add_argument("--source-url", help="和 --reprocess 同用，为已核对的任务指定原作品地址")
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit 须为正整数")
+    if args.source_url is not None:
+        if args.reprocess is None:
+            parser.error("--source-url 须和 --reprocess 同时使用")
+        try:
+            args.source_url = evidence.source_url(args.source_url)
+        except ValueError as error:
+            parser.error(str(error))
+        if not args.source_url:
+            parser.error("--source-url 须为原作品地址")
     db_dir = args.db or paths.yunx_db()
     if db_dir is None:
         parser.error("找不到云析任务库，请启动云析或用 --db 指定 Xinxi 目录")

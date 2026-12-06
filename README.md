@@ -35,6 +35,7 @@ python scripts/ingest.py run 视频.mp4 --card
 | B 站单个视频或分 P | 通过 yt-dlp 查找匹配语言、范围合适的字幕，优先人工字幕，其次平台自动字幕，都不可用时转写音轨。可用 `--force-asr` 直接转写。 |
 | 抖音作品 ID、作品链接或分享文本 | 无头浏览器打开短链并核对作品页。页面要求登录、验证或候选媒体不明确时停止，可改用已授权的原片或音轨。可用 Playwright Chromium 或系统 Edge / Chrome。 |
 | 知乎 Markdown / 单篇文章 ZIP | 导入正文和所引用的本地图片，可加 `--ocr` 提取图片文字。 |
+| Obsidian Web Clipper Markdown | [导入随仓库提供的模板](references/platforms.md#从-obsidian-web-clipper-导入)，保留文章来源和剪藏方式。 |
 | 普通网页 | 先直连抽取正文，抽不到正文或图片时尝试 Chromium。可下载同源图片，第三方图片保留链接。 |
 | 本地音视频 | 用本地 ASR 转写。工作流会记录实际模型、设备、语言和解码时长。 |
 
