@@ -55,6 +55,16 @@ Whisper 中文有时出繁体。→ 加 `--simplify`（zhconv 转简）。
 - `网络被重置或不可达` → 检查代理/VPN 后重试
 - `页面响应超时` → 稍后重试，或导入本地字幕与原片
 
+**Playwright 浏览器装不上 / 卡在 0%**
+
+默认 CDN 会 302 到常被墙的地址。用国内镜像：
+
+```bash
+PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright python -m playwright install chromium
+```
+
+Windows PowerShell：`$env:PLAYWRIGHT_DOWNLOAD_HOST="https://cdn.npmmirror.com/binaries/playwright"` 后执行同一条命令。
+
 **知乎 403 `40362`**
 
 新浏览器配置一律被拦。只能用你日常浏览器的登录态（导出器扩展/控制台片段/CDP）。
