@@ -6,12 +6,11 @@
 
 ## 快速开始
 
-需要 Python 3.10 或更高版本。从目录里已有的 SRT、WebVTT 或知乎导出物开始，可以直接生成证据和来源卡。
+需要 Python 3.10 或更高版本。日常可先把抖音视频链接、B 站视频链接或文章链接交给统一入口。在线采集和语音转写所需依赖见下方安装命令。
 
 ```bash
-python scripts/ingest.py run 字幕.srt --out-dir evidence/demo --card
-python scripts/ingest.py verify evidence/demo
-python scripts/ingest.py run 知乎导出.zip --card
+python scripts/ingest.py run "https://www.douyin.com/video/7675706162171448622" --card
+python scripts/ingest.py run "https://www.python.org/doc/essays/blurb/" --card
 ```
 
 转写和在线采集建议在虚拟环境里安装依赖。激活虚拟环境后执行下列命令。
@@ -27,23 +26,24 @@ python scripts/ingest.py run 视频.mp4 --card
 
 可使用 `benchmark_asr.py` 对同一批有参考文本的录音比较 base 与 turbo。 [中文评测说明](references/asr-benchmark.md)
 
-## 不同来源怎么取证
+## 日常使用路径
 
-| 输入 | 处理方式 |
-| --- | --- |
-| SRT / VTT | 直接导入。保留毫秒时间和重叠时间轴。用 `--source-url` 关联原作品。 |
-| B 站单个视频或分 P | 通过 yt-dlp 查找匹配语言、范围合适的字幕，优先人工字幕，其次平台自动字幕，都不可用时转写音轨。可用 `--force-asr` 直接转写。 |
-| 抖音作品 ID、作品链接或分享文本 | 无头浏览器打开短链并核对作品页。页面要求登录、验证或候选媒体不明确时停止，可改用已授权的原片或音轨。可用 Playwright Chromium 或系统 Edge / Chrome。 |
-| 知乎 Markdown / 单篇文章 ZIP | 导入正文和所引用的本地图片，可加 `--ocr` 提取图片文字。 |
-| Obsidian Web Clipper Markdown | [导入随仓库提供的模板](references/platforms.md#从-obsidian-web-clipper-导入)，保留文章来源和剪藏方式。 |
-| 普通网页 | 先直连抽取正文，抽不到正文或图片时尝试 Chromium。可下载同源图片，第三方图片保留链接。 |
-| 本地音视频 | 用本地 ASR 转写。工作流会记录实际模型、设备、语言和解码时长。 |
+| 输入 | 优先走的路径 | 遇到阻塞时 |
+| --- | --- | --- |
+| 抖音作品链接、分享文本或作品 ID | 有可用字幕就直接导入。只有链接时，由 Playwright 打开作品页，取得可用音轨后本地转写。 | 页面提示登录或验证，或者无法可靠选中音轨时，改用已有字幕、原片或音轨，附上原作品链接。 |
+| B 站视频链接或分 P | 有可用字幕就直接导入。只有链接时，统一入口优先人工字幕，再尝试平台自动字幕，最后尝试下载音轨并本地转写。 | 当前样本在取音轨时被拒。改用已导出的 SRT、VTT 或已有音视频。导入 ASS 前可用 Filee 转为 SRT。通过 `--source-url` 保留 BV 号和 `?p=2` 等分 P 信息。 |
+| 可直接访问的文章链接 | 先直连抽取正文，必要时尝试 Chromium。 | 直连受阻但浏览器里可正常阅读时，用 [Web Clipper 模板](references/platforms.md#从-obsidian-web-clipper-导入)导出 Markdown 或提交已打开的页面。 |
+| 知乎文章链接 | 对当前已能在浏览器中阅读的文章，用知乎导出器导出单篇 ZIP，或用 Web Clipper 导出 Markdown。 | 匿名打开所测知乎文章返回 403。手里有导出物即可导入；页面和导出物都不可用时，记录到访问阶段。 |
+
+本地字幕保留毫秒时间和重叠片段。音视频会记录转写模型、设备和解码时长。文章导入保留本地图片附件，也可用 `--ocr` 提取图中文字。
 
 ```bash
 python scripts/ingest.py run "https://www.bilibili.com/video/BVxxxx?p=2" --card
-python scripts/ingest.py run 视频.mp4 --source-url "https://example.com/video" --device cpu --card
-python scripts/ingest.py run "https://example.com/article" --card
+python scripts/ingest.py run 字幕.srt --source-url "https://www.bilibili.com/video/BVxxxx?p=2" --card
+python scripts/ingest.py run 知乎导出.zip --card
 ```
+
+处理后以终端的 `[来源]` 行或证据包中的 `method` 字段核对**实际路径**，例如 `douyin-capture+local-asr` 表示抖音采集后本地转写，`http` 表示直连抽取文章，`provided-subtitles` 表示导入已有字幕。可用 `python scripts/ingest.py verify <证据目录>` 校验产物，查看 [真实链接的验收记录](REVIEWER-NOTES.md#日常链接使用的验收结论) 了解各条路线达到的程度。
 
 相同输入和选项会复用通过校验的结果。采集与发布分开，发布失败时可用相同命令续跑。默认输出在配置的证据根目录，终端会打印路径。需要重新处理时使用 `--refresh`。发现原网页更新或 Markdown 的引用图片内容改变时，也可使用该选项。来源卡生成后可以手工编辑。
 
