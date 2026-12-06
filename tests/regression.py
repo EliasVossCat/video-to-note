@@ -123,6 +123,8 @@ class Regressions(unittest.TestCase):
         self.assertEqual(ingest.bili_identity(info, BILI + "?p=2"), BILI + "?p=2")
         with self.assertRaises(ValueError):
             ingest.bili_identity(info, BILI)
+        with self.assertRaisesRegex(ValueError, "互动视频"):
+            ingest.bili_identity({**info, "_type": "multi_video"}, BILI + "?p=2")
         self.assertFalse(ingest.usable_track(SRT, 250))
         self.assertTrue(ingest.usable_track(SRT, 4.4))
 
@@ -137,7 +139,9 @@ class Regressions(unittest.TestCase):
         root = self.root / "evidence"
         out = root / "bundle"
         from_srt.ingest(path, out, subtitles=True)
-        storage.archive(root, 0, True)
+        just_before_write = out.stat().st_mtime - 0.001
+        with patch.object(storage.time, "time", return_value=just_before_write):
+            storage.archive(root, 0, True)
         self.assertTrue((root / "bundle.zip").is_file())
         self.assertEqual(evidence.verify(out)["stats"]["segments"], 2)
         with zipfile.ZipFile(root / "bundle.zip") as archive:

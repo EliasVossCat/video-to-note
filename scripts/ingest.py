@@ -100,8 +100,10 @@ def usable_track(text, duration):
 
 def bili_identity(info, url):
     match = re.fullmatch(r"(BV[0-9A-Za-z]{10})(?:_p([1-9][0-9]*))?", str(info.get("id", "")))
-    if not match or info.get("_type") in {"playlist", "multi_video"}:
-        raise ValueError("请提供单个 B 站视频或指定分 P 链接")
+    if info.get("_type") in {"playlist", "multi_video"}:
+        raise ValueError("当前链接返回合集、互动视频或分段媒体。请指定普通分 P，或导入字幕或本地原料")
+    if not match:
+        raise ValueError("无法确认 B 站返回的作品 ID，请核对链接后重试")
     video, part = match[1], match[2] or "1"
     actual = f"https://www.bilibili.com/video/{video}" + (f"?p={part}" if part != "1" else "")
     expected = paths.key_for_url(url)

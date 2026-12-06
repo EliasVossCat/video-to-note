@@ -63,6 +63,11 @@ def read_manifest(root):
     return records
 
 
+def expired(timestamp, days, now):
+    # A zero-day run includes new files even when clock resolutions differ.
+    return max(0.0, now - timestamp) >= days * 86400
+
+
 def register(media_root, evidence_root, media, proof):
     if media_root.resolve() != media_root:
         raise ValueError("原料根不能是链接，请传实际目录")
@@ -82,7 +87,7 @@ def candidates(media_root, evidence_root, records, days):
         try:
             path, _ = managed_media(media_root, media_root / rel)
             actual = fingerprint(path)
-            if actual != entry["file"] or (now - actual[3] / 1e9) / 86400 < days:
+            if actual != entry["file"] or not expired(actual[3] / 1e9, days, now):
                 continue
             path_to_evidence = evidence_file(evidence_root, Path(entry["evidence"]))
             if evidence.sha256_file(path_to_evidence) != entry["evidence_sha256"]:
@@ -137,7 +142,7 @@ def archive(root, days, apply):
     for directory in sorted(root.iterdir()):
         if directory.is_symlink() or directory.resolve() != directory.absolute() or not directory.is_dir():
             continue
-        if not (directory / "evidence.json").is_file() or time.time() - directory.stat().st_mtime < days * 86400:
+        if not (directory / "evidence.json").is_file() or not expired(directory.stat().st_mtime, days, time.time()):
             continue
         target = directory.with_name(f"{directory.name}.zip")
         if target.exists():
