@@ -123,6 +123,21 @@ def load_work(page, url, hits):
     return canonical
 
 
+def describe_open_error(error):
+    """把 Playwright/网络异常翻译成可执行的提示（不要把真实原因吞掉）。"""
+    name = type(error).__name__
+    detail = str(error).strip().splitlines()[0][:160] if str(error).strip() else ""
+    text = f"{name}: {detail}" if detail else name
+    lowered = f"{name} {detail}".lower()
+    if "executable doesn't exist" in lowered or "just installed" in lowered or "install" in lowered and "browser" in lowered:
+        return f"{text} → 浏览器未安装，运行 python scripts/setup.py playwright"
+    if "net::err_" in lowered or "err_connection" in lowered or "err_name" in lowered or "err_proxy" in lowered:
+        return f"{text} → 网络被重置或不可达，检查代理/VPN 后重试"
+    if "timeout" in lowered:
+        return f"{text} → 页面响应超时，可稍后重试或导入本地字幕与原片"
+    return f"{text} → 检查作品链接，并确认浏览器可用（setup.py playwright）"
+
+
 def capture(url: str, headless=True, wait_ms=12000, channel=None):
     from playwright.sync_api import TimeoutError as BrowserTimeout
     from playwright.sync_api import sync_playwright
@@ -249,10 +264,7 @@ def main():
         except AccessUnavailable as error:
             ap.exit(2, f"[抖音] {error}。可改用已授权的字幕或原片。\n")
         except Exception as error:
-            if type(error).__name__ == "TimeoutError":
-                print("[open] 公开作品页响应超时，请稍后重试或导入本地字幕和原片", flush=True)
-            else:
-                print(f"[open] 失败 {type(error).__name__}，请检查作品链接或运行 setup.py playwright", flush=True)
+            print(f"[open] 失败 {describe_open_error(error)}", flush=True)
             continue
         print(f"[作品] {canonical} | {title[:40]}", flush=True)
         target, kind, match = pick(hits, player.get("url"))

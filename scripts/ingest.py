@@ -175,7 +175,7 @@ def bili_download(source, cache, work, args):
 
 
 def douyin_download(source, cache):
-    module("fetch_douyin.py", source, "--out", cache, "--headless-only")
+    module("fetch_douyin.py", source, "--out", cache)
     data = json.loads((cache / "capture.json").read_text(encoding="utf-8"))
     filename = data["file"]
     if filename not in {"audio.m4a", "video.mp4"}:

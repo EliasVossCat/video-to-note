@@ -434,6 +434,35 @@ class Regressions(unittest.TestCase):
         with self.assertRaises(ValueError):
             grab_frames.parse_time("NaN")
 
+    def test_ingest_douyin_does_not_force_headless(self):
+        """统一入口必须保留 fetch_douyin 的有头重试，不能写死 --headless-only。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            (cache / "audio.m4a").write_bytes(b"abc")
+            (cache / "capture.json").write_text(json.dumps({
+                "file": "audio.m4a", "bytes": 3,
+                "page": "https://www.douyin.com/video/123",
+                "title": "t", "expected_duration": 1.5,
+            }), encoding="utf-8")
+            calls = []
+            with patch.object(ingest, "module", side_effect=lambda *a: calls.append(a)):
+                ingest.douyin_download("https://www.douyin.com/video/123", cache)
+        self.assertEqual(len(calls), 1)
+        args = list(calls[0])
+        self.assertNotIn("--headless-only", args)
+        self.assertIn("--out", args)
+
+    def test_douyin_error_message_classifies_causes(self):
+        """报错要带真实原因，并能区分“浏览器没装”和“网络重置”。"""
+        missing = fetch_douyin.describe_open_error(Exception("Executable doesn't exist at C:/x"))
+        network = fetch_douyin.describe_open_error(Exception("Page.goto: net::ERR_CONNECTION_CLOSED"))
+        timeout = fetch_douyin.describe_open_error(TimeoutError("timed out"))
+        self.assertIn("setup.py playwright", missing)
+        self.assertIn("网络", network)
+        self.assertIn("ERR_CONNECTION_CLOSED", network)
+        self.assertIn("超时", timeout)
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
