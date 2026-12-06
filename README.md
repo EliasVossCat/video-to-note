@@ -93,4 +93,6 @@ python tests/regression.py
 
 CI 在 Windows 和 Ubuntu 的 Python 3.11、3.13 上运行结构与回归测试。Ubuntu 还用 base 模型做本地解码和有声语音识别验证。
 
+**来复查/审阅的**：先看 [REVIEWER-NOTES.md](REVIEWER-NOTES.md)——讲清了哪些通道依赖你机器上的第三方软件或登录态，缺条件时应判 SKIP 而不是 BUG。
+
 请处理公开或已授权的材料。遇到付费墙、验证码或 DRM 时由用户提供可合法使用的材料。浏览器采集只在本机运行，媒体直链中的临时凭据不进入证据包。项目代码使用 MIT 许可证。 [贡献指南](CONTRIBUTING.md) · [依赖和许可证](THIRD-PARTY.md) · [致谢](ACKNOWLEDGEMENTS.md)
