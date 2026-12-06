@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import evidence
 from file_ops import write_json
@@ -64,6 +64,39 @@ def work_url(text):
     return f"https://www.douyin.com/video/{parse_id(url)}"
 
 
+def resolve_share_redirect(url):
+    """Read the first public redirect and keep browser navigation as a fallback."""
+    if urlsplit(url).hostname != SHORT_HOST:
+        return None
+
+    class FirstResponse(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    try:
+        with urllib.request.build_opener(FirstResponse()).open(url, timeout=8):
+            return None
+    except urllib.error.HTTPError as response:
+        try:
+            if response.code in {401, 403, 429}:
+                raise AccessUnavailable(f"短链返回 HTTP {response.code}") from response
+            location = response.headers.get("Location")
+            if not 300 <= response.code < 400 or not location:
+                return None
+            target = urljoin(url, location)
+            if urlsplit(target).hostname not in WORK_HOSTS | {SHORT_HOST}:
+                raise AccessUnavailable("短链未指向抖音官方作品页")
+            try:
+                canonical = work_url(target)
+            except ValueError:
+                return None
+            return canonical if urlsplit(canonical).hostname != SHORT_HOST else None
+        finally:
+            response.close()
+    except (urllib.error.URLError, TimeoutError):
+        return None
+
+
 def load_work(page, url, hits):
     def open_page(target):
         response = page.goto(target, wait_until="domcontentloaded", timeout=45000)
@@ -90,6 +123,7 @@ def load_work(page, url, hits):
 def capture(url: str, headless=True, wait_ms=12000, channel=None):
     from playwright.sync_api import sync_playwright
 
+    url = resolve_share_redirect(url) or url
     hits, title = [], ""
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless, channel=channel)

@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -324,6 +326,20 @@ class Regressions(unittest.TestCase):
         page = SimpleNamespace(goto=lambda *_a, **_kw: SimpleNamespace(status=403))
         with self.assertRaisesRegex(fetch_douyin.AccessUnavailable, "HTTP 403"):
             fetch_douyin.load_work(page, "https://v.douyin.com/share-code/", [])
+
+    def test_douyin_resolves_standard_redirect_before_browser(self):
+        short = "https://v.douyin.com/share-code/"
+        work_id = "7675706162171448622"
+        headers = Message()
+        headers["Location"] = f"https://www.iesdouyin.com/share/video/{work_id}/?from=share"
+        moved = urllib.error.HTTPError(short, 302, "Found", headers, None)
+        denied = urllib.error.HTTPError(short, 403, "Forbidden", Message(), None)
+        with patch.object(fetch_douyin.urllib.request, "build_opener") as opener:
+            opener.return_value.open.side_effect = [moved, denied, urllib.error.URLError("offline")]
+            self.assertEqual(fetch_douyin.resolve_share_redirect(short), f"https://www.douyin.com/video/{work_id}")
+            with self.assertRaisesRegex(fetch_douyin.AccessUnavailable, "HTTP 403"):
+                fetch_douyin.resolve_share_redirect(short)
+            self.assertIsNone(fetch_douyin.resolve_share_redirect(short))
 
     def test_benchmark_counts_character_edits_and_checks_manifest(self):
         normalize = lambda value: benchmark_asr.normalize(value, lambda text: text)
