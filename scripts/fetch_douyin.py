@@ -99,7 +99,10 @@ def resolve_share_redirect(url):
 
 def load_work(page, url, hits):
     def open_page(target):
-        response = page.goto(target, wait_until="domcontentloaded", timeout=45000)
+        # A canonical link can be checked as soon as its document response commits.
+        # Short links may still need their normal page scripts to resolve the work.
+        stage = "domcontentloaded" if urlsplit(target).hostname == SHORT_HOST else "commit"
+        response = page.goto(target, wait_until=stage, timeout=45000)
         if response is not None and response.status >= 400:
             raise AccessUnavailable(f"公开作品页返回 HTTP {response.status}")
         try:
@@ -121,6 +124,7 @@ def load_work(page, url, hits):
 
 
 def capture(url: str, headless=True, wait_ms=12000, channel=None):
+    from playwright.sync_api import TimeoutError as BrowserTimeout
     from playwright.sync_api import sync_playwright
 
     url = resolve_share_redirect(url) or url
@@ -129,17 +133,34 @@ def capture(url: str, headless=True, wait_ms=12000, channel=None):
         browser = p.chromium.launch(headless=headless, channel=channel)
         ctx = browser.new_context(locale="zh-CN", viewport={"width": 1440, "height": 900})
         page = ctx.new_page()
+        media_urls = set()
+
+        def is_candidate(resp):
+            host = urlsplit(resp.url).hostname or ""
+            return resp.status in (200, 206) and any(host == h or host.endswith("." + h) for h in MEDIA_HINT)
+
+        def looks_like_media(resp):
+            if not is_candidate(resp):
+                return False
+            content_type = resp.headers.get("content-type", "").lower()
+            return content_type.startswith(("audio/", "video/")) or any(
+                marker in resp.url for marker in ("media-audio", "media-video", "avc1"))
 
         def on_response(resp):
-            u = resp.url
-            host = urlsplit(u).hostname or ""
-            if any(host == h or host.endswith("." + h) for h in MEDIA_HINT) and resp.status in (200, 206):
-                if u not in hits:
-                    hits.append(u)
+            if not is_candidate(resp) or resp.url in hits:
+                return
+            hits.append(resp.url)
+            if looks_like_media(resp):
+                media_urls.add(resp.url)
 
         try:
             page.on("response", on_response)
             canonical = load_work(page, url, hits)
+            if not media_urls.intersection(hits):
+                try:
+                    page.wait_for_event("response", predicate=looks_like_media, timeout=45000)
+                except BrowserTimeout:
+                    pass
             page.wait_for_timeout(wait_ms)
             if work_url(page.url) != canonical:
                 raise AccessUnavailable("播放前页面已离开目标作品")
@@ -228,7 +249,10 @@ def main():
         except AccessUnavailable as error:
             ap.exit(2, f"[抖音] {error}。可改用已授权的字幕或原片。\n")
         except Exception as error:
-            print(f"[open] 失败 {type(error).__name__}，请检查作品链接或运行 setup.py playwright", flush=True)
+            if type(error).__name__ == "TimeoutError":
+                print("[open] 公开作品页响应超时，请稍后重试或导入本地字幕和原片", flush=True)
+            else:
+                print(f"[open] 失败 {type(error).__name__}，请检查作品链接或运行 setup.py playwright", flush=True)
             continue
         print(f"[作品] {canonical} | {title[:40]}", flush=True)
         target, kind, match = pick(hits, player.get("url"))

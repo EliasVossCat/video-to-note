@@ -311,15 +311,15 @@ class Regressions(unittest.TestCase):
         page = SimpleNamespace(url="")
         visited = []
 
-        def navigate(url, **_kwargs):
-            visited.append(url)
+        def navigate(url, *, wait_until, timeout):
+            visited.append((url, wait_until))
             page.url = mobile if url == short else canonical
             hits.append("preview-media" if url == short else "work-media")
             return SimpleNamespace(status=200)
 
         page.goto = navigate
         self.assertEqual(fetch_douyin.load_work(page, short, hits), canonical)
-        self.assertEqual(visited, [short, canonical])
+        self.assertEqual(visited, [(short, "domcontentloaded"), (canonical, "commit")])
         self.assertEqual(hits, ["work-media"])
 
     def test_douyin_stops_when_public_page_requires_access(self):
@@ -340,6 +340,37 @@ class Regressions(unittest.TestCase):
             with self.assertRaisesRegex(fetch_douyin.AccessUnavailable, "HTTP 403"):
                 fetch_douyin.resolve_share_redirect(short)
             self.assertIsNone(fetch_douyin.resolve_share_redirect(short))
+
+    def test_douyin_collects_media_when_dom_content_loaded_stalls(self):
+        class BrowserTimeout(Exception):
+            pass
+
+        runtime = MagicMock()
+        browser = runtime.return_value.__enter__.return_value.chromium.launch.return_value
+        page = browser.new_context.return_value.new_page.return_value
+        page.url = "https://www.douyin.com/video/7675706162171448622"
+        page.goto.return_value.status = 200
+        page.title.return_value = "测试作品"
+        page.evaluate.return_value = "Browser"
+        media = "https://test.douyinvod.com/media-audio/example"
+        page.locator.return_value.evaluate_all.return_value = {"url": "", "duration": 30}
+
+        def wait_for_response(event, *, predicate, timeout):
+            self.assertEqual(event, "response")
+            image = SimpleNamespace(url="https://test.douyinpic.com/cover", status=200, headers={"content-type": "image/jpeg"})
+            response = SimpleNamespace(url=media, status=200, headers={"content-type": "audio/mp4"})
+            self.assertFalse(predicate(image))
+            self.assertTrue(predicate(response))
+            page.on.call_args.args[1](response)
+            return response
+
+        page.wait_for_event.side_effect = wait_for_response
+        module = SimpleNamespace(sync_playwright=runtime, TimeoutError=BrowserTimeout)
+        with patch.dict(sys.modules, {"playwright.sync_api": module}):
+            hits, _, work, player, _ = fetch_douyin.capture(page.url)
+        self.assertEqual((hits, work, player["duration"]), ([media], page.url, 30))
+        page.wait_for_load_state.assert_not_called()
+        browser.close.assert_called_once()
 
     def test_benchmark_counts_character_edits_and_checks_manifest(self):
         normalize = lambda value: benchmark_asr.normalize(value, lambda text: text)
