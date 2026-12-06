@@ -269,6 +269,20 @@ class Regressions(unittest.TestCase):
                     fetch_web.ingest("https://example.com", self.root / "empty")
         self.assertFalse((self.root / "empty/evidence.json").exists())
 
+    def test_model_resolution_falls_back_when_configured_missing(self):
+        """只装了 base、配置却是 turbo 时，应回退到已装模型而不是失败。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            models = Path(tmp) / "models"
+            base = models / "faster-whisper-base"
+            base.mkdir(parents=True)
+            for name in ("config.json", "model.bin", "tokenizer.json"):
+                (base / name).write_bytes(b"x")
+            cfg = {"model": "turbo", "model_dir": str(models)}
+            with patch.object(paths, "load", return_value=cfg), \
+                 patch.object(paths, "models_dir", return_value=models):
+                resolved = paths.resolve_model()
+            self.assertEqual(Path(resolved).name, "faster-whisper-base")
+
     def test_model_checksum_required_and_checked(self):
         name = "faster-whisper-base"
         files = [self.file(f"bundle/models/{name}/{item}", f"fixture {item}") for item in paths.MODEL_FILES]

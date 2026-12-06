@@ -2,7 +2,7 @@
 name: video-to-note
 description: 把抖音、B 站、知乎导出物、网页、本地音视频或字幕转换为可定位的笔记证据包。用户希望转写、提取内容、生成来源卡或核验证据时使用。
 metadata:
-  version: 1.0.0
+  version: 1.1.0
   license: MIT
   homepage: https://github.com/EliasVossCat/video-to-note
 ---

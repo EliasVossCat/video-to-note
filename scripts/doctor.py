@@ -28,6 +28,27 @@ def have_module(mod: str) -> bool:
         return False
 
 
+
+
+def playwright_browsers():
+    """Playwright 浏览器缓存目录（跨平台）。"""
+    env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if env:
+        return Path(env)
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Caches/ms-playwright"
+    return Path.home() / ".cache/ms-playwright"
+
+
+def chromium_ready() -> bool:
+    root = playwright_browsers()
+    if not root.exists():
+        return False
+    return any(d.is_dir() and d.name.startswith("chromium") for d in root.iterdir())
+
+
 def main():
     if any(a in ("-h", "--help") for a in sys.argv[1:]):
         print("用法：python scripts/doctor.py\n\n检查 Python 依赖 / ffmpeg / 模型 / OCR / 可选应用，并给出补装命令。")
@@ -61,6 +82,17 @@ def main():
          "https://github.com/UB-Mannheim/tesseract/wiki 安装后执行 python scripts/setup.py ocr-langs")
     line(OK if td else WARN, "tessdata", str(td) if td else "缺 chi_sim 语言包",
          "python scripts/setup.py ocr-langs")
+
+    print("\n[浏览器]")
+    if chromium_ready():
+        line(OK, "Playwright Chromium", "已安装")
+    else:
+        edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+        hint = "python scripts/setup.py playwright"
+        detail = "未安装（抖音取流与浏览器兜底需要）"
+        if edge.exists():
+            detail += "；也可用 V2N_DOUYIN_BROWSER=msedge 复用系统 Edge"
+        line(WARN, "Playwright Chromium", detail, hint)
 
     print("\n[模型]")
     try:

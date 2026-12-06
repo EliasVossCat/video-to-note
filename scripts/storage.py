@@ -43,8 +43,12 @@ def fingerprint(path):
 
 def evidence_file(root, path):
     path = path.resolve(strict=True)
-    if path.name != "evidence.json" or not path.is_relative_to(root.resolve()):
-        raise ValueError(f"请指定证据根下的 evidence.json：{path}")
+    if path.name != "evidence.json":
+        if path.is_dir():
+            raise ValueError(f"请指定证据根下的 evidence.json 文件：{path / 'evidence.json'}")
+        raise ValueError(f"文件名必须是 evidence.json：{path}")
+    if not path.is_relative_to(root.resolve()):
+        raise ValueError(f"证据包必须位于证据根 {root.resolve()} 内：{path}")
     data = evidence.verify(path.parent, legacy=True)
     if not (data.get("segments") or data.get("blocks") or data.get("images")):
         raise ValueError(f"证据中没有可复核的内容：{path}")
