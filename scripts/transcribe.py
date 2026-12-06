@@ -17,26 +17,16 @@ Windows 上没装 ffmpeg 也能直接读 .mp4/.m4a。
 # 出处与致谢：转写引擎为 SYSTRAN/faster-whisper（MIT），解码用 PyAV（BSD-3-Clause）。
 # 完整列表见 ACKNOWLEDGEMENTS.md
 import argparse
-import json
+import math
 import os
 import sys
 import time
 from pathlib import Path
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import paths  # noqa: E402
+import evidence
+import paths
 
 SAMPLE_RATE = 16000
-
-# 模型简写：只写名字就用 D 盘统一模型目录，省得每次打全路径
-MODEL_ALIASES = {}  # 由 paths.resolve_model 统一解析
-
-
-def resolve_model(name: str) -> str:
-    return paths.resolve_model(name)
-
 
 def _enable_cuda_dlls():
     """把 pip 装的 cuBLAS/cuDNN DLL 目录接进来，省得手动设 PATH。
@@ -53,7 +43,7 @@ def _enable_cuda_dlls():
             d = purelib / "nvidia" / sub
             if d.exists():
                 if hasattr(os, "add_dll_directory"):
-                    os.add_dll_directory(str(d))
+                    _DLL_DIRS.append(os.add_dll_directory(str(d)))
                 os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
     except Exception:
         pass
@@ -77,7 +67,9 @@ def decode_to_float32(path, rate=SAMPLE_RATE):
             chunks.append(np.asarray(out.to_ndarray()).reshape(-1))
     if not chunks:
         raise ValueError(f"解码为空: {path}")
-    return np.concatenate(chunks).astype(np.float32) / 32768.0
+    audio = np.concatenate(chunks, dtype=np.float32)
+    audio /= 32768.0
+    return audio
 
 
 def candidates(prefer="auto"):
@@ -93,14 +85,7 @@ def candidates(prefer="auto"):
     return [("cpu", "int8")]
 
 
-def write_srt(rows, path):
-    """把 segments 写成 SRT（HH:MM:SS,mmm）。"""
-    def ts(sec):
-        h = int(sec // 3600); m = int(sec % 3600 // 60); s2 = sec % 60
-        return f"{h:02d}:{m:02d}:{s2:06.3f}".replace(".", ",")
-    with open(path, "w", encoding="utf-8") as fh:
-        for i, r in enumerate(rows, 1):
-            fh.write(f"{i}\n{ts(r['start'])} --> {ts(r['end'])}\n{r['text']}\n\n")
+_DLL_DIRS = []
 
 
 def main():
@@ -108,7 +93,11 @@ def main():
     ap.add_argument("media")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--model", default=None, help="模型简写/目录；缺省取配置 model（默认 turbo）")
-    ap.add_argument("--language", default="zh")
+    ap.add_argument("--language", default=paths.get("language", "zh"), help="语言代码或 auto")
+    ap.add_argument("--source-url", help="媒体对应的原始作品地址")
+    ap.add_argument("--title", help="作品标题")
+    ap.add_argument("--expected-duration", type=float, help="平台报告的媒体总时长（秒）")
+    ap.add_argument("--method", default="local-asr", help=argparse.SUPPRESS)
     ap.add_argument("--review-logprob", type=float, default=-1.0)
     ap.add_argument("--no-vad", action="store_true")
     ap.add_argument("--simplify", action="store_true", help="繁转简（whisper 中文有时输出繁体）")
@@ -121,15 +110,20 @@ def main():
     )
     args = ap.parse_args()
 
-    _enable_cuda_dlls()
-    from faster_whisper import WhisperModel
-
     media = Path(args.media)
     out = Path(args.out_dir)
-    out.mkdir(parents=True, exist_ok=True)
+    try:
+        evidence.source_url(args.source_url)
+        if args.expected_duration is not None and (not evidence.number(args.expected_duration) or not args.expected_duration):
+            raise ValueError("预计媒体时长须为正数")
+        input_hash = evidence.sha256_file(media)
+        _enable_cuda_dlls()
+        from faster_whisper import WhisperModel
 
-    t_dec = time.time()
-    audio = decode_to_float32(media)
+        t_dec = time.time()
+        audio = decode_to_float32(media)
+    except Exception as error:
+        ap.exit(1, f"无法读取或解码音轨：{error}。请提供可播放的音视频文件并运行 doctor.py 检查环境。\n")
     duration = len(audio) / SAMPLE_RATE
     print(f"[decode] {duration:.2f}s audio in {time.time() - t_dec:.1f}s", flush=True)
 
@@ -137,7 +131,10 @@ def main():
     info = None
     elapsed = 0.0
     device = compute = None
-    model_ref = resolve_model(args.model)
+    try:
+        model_ref = paths.resolve_model(args.model)
+    except ValueError as error:
+        ap.exit(1, f"模型配置无效：{error}\n")
     print(f"[model] {args.model} -> {model_ref}", flush=True)
     last_error = None
     for device, compute in candidates(args.device):
@@ -150,7 +147,7 @@ def main():
             t0 = time.time()
             segments, info = model.transcribe(
                 audio,
-                language=args.language,
+                language=None if args.language == "auto" else args.language,
                 vad_filter=not args.no_vad,
                 beam_size=5,
                 condition_on_previous_text=False,
@@ -160,11 +157,16 @@ def main():
                 text = seg.text.strip()
                 if not text:
                     continue
+                start, end = max(0.0, seg.start), min(duration, seg.end)
+                if start >= end:
+                    continue
                 rows.append(
                     {
-                        "start": round(seg.start, 2),
-                        "end": round(seg.end, 2),
+                        "start": round(start, 3),
+                        "end": round(end, 3),
                         "text": text,
+                        "avg_logprob": round(seg.avg_logprob, 4) if math.isfinite(seg.avg_logprob) else None,
+                        "no_speech_prob": round(seg.no_speech_prob, 4) if math.isfinite(seg.no_speech_prob) else None,
                         "needs_review": bool(
                             seg.avg_logprob < args.review_logprob or seg.no_speech_prob > 0.6
                         ),
@@ -183,34 +185,44 @@ def main():
         import zhconv
 
         for r in rows:
-            r["text"] = zhconv.convert(r["text"], "zh-cn")
+            simplified = zhconv.convert(r["text"], "zh-cn")
+            if simplified != r["text"]:
+                r["raw_text"] = r["text"]
+                r["text"] = simplified
 
-    evidence = {
-        "title": None,
+    expected = args.expected_duration
+    coverage = {"status": "unknown", "reason": "已解码输入音轨，转写结果仍需回听核对",
+                "decoded_audio_seconds": round(duration, 3)}
+    if not rows:
+        coverage.update(status="no_speech", reason="转写引擎未识别出有效语音")
+    if expected and abs(duration - expected) > 2:
+        coverage.update(status="partial" if rows else "no_speech",
+                        reason="解码音轨与来源报告时长不一致")
+    package = {
+        "title": args.title or media.stem,
         "part_title": None,
         "author": None,
-        "duration": round(float(duration), 2),
+        "duration": round(duration, 3),
+        "expected_duration": expected,
         "language": info.language,
-        "url": None,
-        "method": "local-asr",
+        "url": args.source_url,
+        "method": args.method,
+        "input_sha256": input_hash,
+        "coverage": coverage,
         "asr": {
             "engine": "faster-whisper",
             "model": model_ref,
             "device": device,
             "compute_type": compute,
+            "vad": not args.no_vad,
+            "simplified": args.simplify,
         },
         "segments": rows,
     }
-    (out / "evidence.json").write_text(
-        json.dumps(evidence, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    (out / "transcript.txt").write_text(
-        "".join(f"[{r['start']:7.2f}-{r['end']:7.2f}] {r['text']}\n" for r in rows),
-        encoding="utf-8",
-    )
-
-    if args.srt:
-        write_srt(rows, out / "transcript.srt")
+    try:
+        evidence.publish(out, package, input_path=media, subtitles=args.srt)
+    except (OSError, ValueError) as error:
+        ap.exit(1, f"无法写出证据：{error}\n")
 
     chars = sum(len(r["text"]) for r in rows)
     print(

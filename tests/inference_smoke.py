@@ -11,8 +11,9 @@
 不需要网络（模型要事先装好）；生成的是一段合成音频，不涉任何版权内容。
 """
 import argparse
-import json
 import math
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -30,6 +31,7 @@ for _s in (_sys.stdout, _sys.stderr):
 ROOT = Path(__file__).resolve().parent.parent
 TRANSCRIBE = ROOT / "scripts" / "transcribe.py"
 sys.path.insert(0, str(ROOT / "scripts"))
+import evidence  # noqa: E402
 
 
 def make_wav(path: Path, seconds: float = 2.0, rate: int = 16000):
@@ -53,14 +55,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=None, help="缺省用配置里的模型")
     ap.add_argument("--device", default="cpu", help="CI 上用 cpu 最稳")
+    ap.add_argument("--speech", action="store_true", help="用 espeak-ng 合成英语并检查关键词")
     args = ap.parse_args()
+    with tempfile.TemporaryDirectory(prefix="v2n-infer-") as work:
+        return run_test(Path(work), args)
 
-    tmp = Path(tempfile.mkdtemp(prefix="v2n-infer-"))
-    wav, secs = make_wav(tmp / "tone.wav")
-    print(f"[1/3] 合成音频 {wav.name}（{secs}s，440Hz）")
 
-    cmd = [sys.executable, str(TRANSCRIBE), str(wav), "--out-dir", str(tmp / "out"),
-           "--device", args.device]
+def run_test(tmp, args):
+    wav = tmp / "fixture.wav"
+    if args.speech:
+        engine = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not engine:
+            raise SystemExit("语音测试需要 espeak-ng")
+        subprocess.run([engine, "-v", "en-us", "-s", "140", "-w", str(wav),
+                        "The sky is blue. The grass is green."], check=True, timeout=30)
+    else:
+        make_wav(wav)
+    out = tmp / "out"
+    cmd = [sys.executable, str(TRANSCRIBE), str(wav), "--out-dir", str(out),
+           "--device", args.device, "--language", "en", "--srt", "--no-vad"]
     if args.model:
         cmd += ["--model", args.model]
     print(f"[2/3] 转写：{' '.join(cmd[-6:])}")
@@ -72,24 +85,19 @@ def main():
         print("✗ 转写进程失败（大概率是引擎/依赖问题）")
         return 1
 
-    ev_path = tmp / "out" / "evidence.json"
-    print(f"[3/3] 校验产物 {ev_path}")
-    if not ev_path.exists():
-        print("✗ 没生成 evidence.json")
+    try:
+        ev = evidence.verify(out)
+    except (OSError, ValueError) as error:
+        print(f"✗ 证据包校验失败：{error}")
         return 1
-    ev = json.loads(ev_path.read_text(encoding="utf-8"))
-    problems = []
-    if not isinstance(ev.get("segments"), list):
-        problems.append("segments 不是列表")
-    if "duration" not in ev:
-        problems.append("缺 duration")
-    # 合成音没有语音，0 段是正常结果；这里只要求「能跑完且产物合法」
+    if args.speech:
+        words = set(re.findall(r"[a-z]+", " ".join(s["text"] for s in ev["segments"]).lower()))
+        if len(words & {"sky", "blue", "grass", "green"}) < 2:
+            print(f"✗ 合成语音未识别到预期关键词：{sorted(words)}")
+            return 1
     print(f"   segments={len(ev.get('segments', []))} duration={ev.get('duration')} "
           f"model={ev.get('asr', {}).get('model')} device={ev.get('asr', {}).get('device')}")
-    if problems:
-        print("✗", "; ".join(problems))
-        return 1
-    print("✓ 推理链路正常（能加载、能解码、能出证据）")
+    print("✓ 推理链路与证据校验通过")
     return 0
 
 

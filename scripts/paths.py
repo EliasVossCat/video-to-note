@@ -18,8 +18,9 @@ for _stream in (_sys.stdout, _sys.stderr):
     except Exception:
         pass
 from pathlib import Path
+from file_ops import locked, write_json
 
-HOME = Path(os.environ.get("VIDEO2NOTE_HOME") or (Path.home() / ".video-to-note"))
+HOME = Path(os.path.abspath(Path(os.environ.get("VIDEO2NOTE_HOME") or (Path.home() / ".video-to-note")).expanduser()))
 CONFIG_FILE = HOME / "config.json"
 
 DEFAULTS = {
@@ -53,7 +54,8 @@ def load() -> dict:
 
 def save(cfg: dict) -> Path:
     HOME.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    with locked(HOME):
+        write_json(CONFIG_FILE, cfg)
     return CONFIG_FILE
 
 
@@ -63,7 +65,7 @@ def get(key: str, default=None):
 
 def path_of(key: str, fallback_sub: str) -> Path:
     raw = (load().get(key) or "").strip()
-    p = Path(raw) if raw else HOME / fallback_sub
+    p = Path(os.path.abspath(Path(raw).expanduser())) if raw else HOME / fallback_sub
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -137,6 +139,14 @@ def tessdata() -> Path | None:
 ALIASES = {"turbo": "faster-whisper-large-v3-turbo",
            "large-v3": "faster-whisper-large-v3",
            "base": "faster-whisper-base"}
+MODEL_FILES = ("config.json", "model.bin", "tokenizer.json")
+
+
+def model_ready(directory: Path) -> bool:
+    try:
+        return directory.is_dir() and all((directory / name).stat().st_size > 0 for name in MODEL_FILES)
+    except OSError:
+        return False
 
 
 def available_models() -> list:
@@ -144,17 +154,19 @@ def available_models() -> list:
     base = models_dir()
     if not base.exists():
         return []
-    return sorted(d for d in base.iterdir() if (d / "model.bin").exists())
+    return sorted(d for d in base.iterdir() if model_ready(d))
 
 
 def resolve_model(name: str | None = None) -> str:
     """把 turbo/base 之类简写解析成模型目录；找不到就原样交给 faster-whisper。"""
     name = (name or load().get("model") or "turbo").strip()
     cand = models_dir() / ALIASES.get(name, name)
-    if (cand / "model.bin").exists():
+    if model_ready(cand):
         return str(cand)
-    if Path(name).is_dir() and (Path(name) / "model.bin").exists():
+    if model_ready(Path(name)):
         return str(Path(name))
+    if Path(name).is_absolute() or name.startswith(("./", ".\\", "../", "..\\")):
+        raise ValueError(f"本地模型目录缺少必要文件：{name}")
     # 配置的模型没装 → 退到已装的（turbo 优先），并明确告知
     avail = available_models()
     if avail:
@@ -167,19 +179,29 @@ def resolve_model(name: str | None = None) -> str:
 
 
 def key_for_url(url: str) -> str:
-    """按库规范生成 source_key：平台前缀 + 作品 ID，认不出就用 web:sha1。"""
+    """Use platform identity where available, including Bilibili's part number."""
     import hashlib
     import re
-    url = url or ""
-    m = re.search(r"/video/(\d{15,25})", url)
-    if m:
-        return f"douyin:{m.group(1)}"
-    m = re.search(r"(BV[0-9A-Za-z]{10})", url)
-    if m:
-        return f"bilibili:{m.group(1)}:p1"
-    m = re.search(r"/p/(\d+)", url)
-    if m:
-        return f"zhihu:article:{m.group(1)}"
+    from urllib.parse import parse_qs, urlsplit
+
+    url = (url or "").strip()
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if host == "douyin.com" or host.endswith(".douyin.com"):
+        match = re.match(r"/video/(\d{15,25})(?:/|$)", parts.path)
+        if match:
+            return f"douyin:{match[1]}"
+    if host == "bilibili.com" or host.endswith(".bilibili.com"):
+        match = re.match(r"/video/(BV[0-9A-Za-z]{10}|av\d+)(?:/|$)", parts.path, re.I)
+        if match:
+            part = parse_qs(parts.query).get("p", ["1"])[0]
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", part):
+                part = "1"
+            return f"bilibili:{match[1]}:p{part}"
+    if host == "zhihu.com" or host.endswith(".zhihu.com"):
+        match = re.match(r"/p/(\d+)(?:/|$)", parts.path)
+        if match:
+            return f"zhihu:article:{match[1]}"
     return f"web:{hashlib.sha1(url.encode()).hexdigest()[:12]}"
 
 

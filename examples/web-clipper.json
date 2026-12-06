@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "0.1.1",
+  "name": "Video to Note",
+  "behavior": "create",
+  "noteNameFormat": "{{title}}",
+  "path": "Clippings",
+  "noteContentFormat": "{{content}}",
+  "properties": [
+    {"name": "title", "value": "{{title}}", "type": "text"},
+    {"name": "author", "value": "{{author}}", "type": "text"},
+    {"name": "source", "value": "{{url}}", "type": "text"},
+    {"name": "published_at", "value": "{{published}}", "type": "date"},
+    {"name": "capture_method", "value": "obsidian-web-clipper", "type": "text"}
+  ],
+  "triggers": []
+}

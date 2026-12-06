@@ -1,47 +1,34 @@
-# 存储与清理
+# 存储、清理与备份
 
-**证据永久，原料过期。**
+默认项目目录为 `~/.video-to-note/`。可用 `VIDEO2NOTE_HOME` 更换整个目录，或在配置文件里单独指定 `video_root`、`evidence_root`、`model_dir` 和 `vault`。
 
-## 目录
+| 位置 | 用途 |
+| --- | --- |
+| `<video_root>/incoming/` | 采集的原料和下载缓存 |
+| `<video_root>/raw/` | 用户准备让项目管理的原料 |
+| `<video_root>/frames/` | 用于核对画面的抽帧 |
+| `<evidence_root>/` | 证据、字幕、图片和来源卡 |
+| `<vault>/` | 用户笔记 |
 
-```
-~/.video-to-note/                 ← 默认根（VIDEO2NOTE_HOME 可改）
-├── config.json
-├── models/                       ← turbo 1.6GB + tessdata
-├── media/                        ← 原料（incoming / raw / frames）
-└── evidence/                     ← 证据包（永久）
+## 登记和清理
 
-<你配置的 vault>/                  ← 来源卡最终进这里
-```
-
-`config.json` 里可把 `video_root` / `evidence_root` / `model_dir` 指到别的盘。
-
-## 四类文件
-
-| 文件 | 大小 | 保留 |
-| --- | --- | --- |
-| 原始视频 | 100–300MB | **7 天** |
-| 音轨 | 10–30MB | 转写完即删 |
-| `evidence.json` + 字幕 + 卡片 | KB | **永久** |
-| 帧图 | 0.1–1MB/张 | 只留笔记引用的 |
-
-## 命令
+只有项目原料根的 `incoming/` 和 `raw/` 能登记。证据包要位于配置的证据根，且有正文、字幕或图片。统一入口为完成的平台下载自动配对和登记。手工下载后，可把将来允许清理的素材登记到项目。
 
 ```bash
-python scripts/storage.py status              # 各类占多少
-python scripts/storage.py plan --days 7       # 只看会删什么
-python scripts/storage.py gc --days 7 --apply # 真删（写 gc-log.jsonl）
-python scripts/storage.py archive --days 90   # 老证据打包成 zip
+python scripts/storage.py register "/原料根/incoming/audio.m4a" --evidence "/证据根/作品/evidence.json"
+python scripts/storage.py plan --days 7
+python scripts/storage.py gc --days 7 --apply
 ```
 
-**默认 dry-run**：不带 `--apply` 永不删除。
+计划会显示达到天数且登记仍有效的原料。原料修改过、证据缺失或没有登记时会保留。旧版本目录里的文件默认为未登记，个人下载目录也保持在项目清理范围之外。全局 `--root` 可临时更换本次操作的原料根，放在子命令前。
 
-## 命名
+## 备份
 
-证据目录用 `<平台>-<标识>`：`douyin_7705`、`bili_BV1xx`、`zhihu_ue5`、`web_9f2c1a`。
-同一 `source_key` 复用目录，不新建第二份。
+```bash
+python scripts/storage.py archive --days 90
+python scripts/storage.py archive --days 90 --apply
+```
 
-## 为什么敢删原料
+归档会生成与证据目录同名的 ZIP 副本，并在发布前核验压缩包。原始目录仍可供笔记引用。
 
-因为 `evidence.json` 里有：逐句时间戳、`source_key`、原文链接。需要时凭这些能重新下载或定位。
-**没有证据包的视频，删了就真没了——所以顺序必须是"先出证据，再清原料"。**
+抽帧可用 `--times` 指定引用时间。重新抽帧时可加 `--clean`，新索引写出后会清理上一份索引记录的旧生成帧。

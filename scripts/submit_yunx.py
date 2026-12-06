@@ -1,37 +1,15 @@
-"""云析桥接提交：扫端口拿 token -> 直接让它解析并下载（无需点 GUI）
-
-依据它的开源实现（AGPL-3.0，桌面端官方仓库 tidain/YunX-Desktop）：
-- 桥接服务监听 127.0.0.1:37021–37030（BrowserBridgeServer.PORT_START/PORT_END）
-- `GET /ping` 返回本次进程的随机 token
-- 带 `X-YunX-Token` 头 `POST /video {platform,url,title,pageUrl}` 静默入队（不弹窗）
-- B站用 `/bili {bvid,pageUrl,qn,mode,title}`
-
-所以「云析只能手动」是不成立的：只要它**正在运行**，任何本地脚本都能提交任务。
-
-用法：
-    python yunx_submit.py "https://www.douyin.com/video/7705708005354298530" --platform douyin
-    python yunx_submit.py "https://www.bilibili.com/video/BV1xx411c7mD" --platform bilibili --qn 80
-    python yunx_submit.py <url> --watch          # 提交后等它下载完成，打印落盘路径
-
-前提：云析已启动（没有运行时会提示"未检测到桥接"）。
-"""
+"""通过已启动的云析桥接提交下载。下载后用 ingest_yunx.py 导入选定任务。"""
 # 出处与致谢：桥接协议读自 tidain/YunX-Desktop（AGPL-3.0）；本项目只调用其本机接口，未复制或链接其代码。
 # 完整列表见 ACKNOWLEDGEMENTS.md
 import argparse
 import json
-import shutil
-import sqlite3
 import sys
-import tempfile
-import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import paths  # noqa: E402
+import evidence
+import paths
 
 PORTS = range(37021, 37031)
 UA = "Mozilla/5.0"  # 桥接不校验 UA，仅避免某些代理拦截
@@ -60,51 +38,22 @@ def discover():
     return None, None
 
 
-def db_snapshot(db_dir: Path):
-    tmp = Path(tempfile.mkdtemp(prefix="yunx-submit-"))
-    for name in ("yunx.db", "yunx.db-wal", "yunx.db-shm"):
-        src = db_dir / name
-        if src.exists():
-            shutil.copy2(src, tmp / name)
-    conn = sqlite3.connect(tmp / "yunx.db")
-    return conn
-
-
-def watch(db_dir: Path, since_id: int, timeout=180):
-    """等新任务下完（status=3 且大小齐）。"""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            conn = db_snapshot(db_dir)
-            row = conn.execute(
-                "select id,status,fileName,savePath,totalSize,downloadedSize "
-                "from download_task where id > ? order by id desc limit 1", (since_id,)
-            ).fetchone()
-        except Exception:
-            row = None
-        if row:
-            tid, status, fname, save, total, done = row
-            if status == 3 and total and done and total == done:
-                return {"id": tid, "file": save, "bytes": total, "title": fname}
-            print(f"  … id={tid} status={status} {done or 0}/{total or 0}", flush=True)
-        time.sleep(3)
-    return None
-
-
-SUBMISSIONS = Path(__file__).resolve().parent / "yunx_submissions.json"
-
-
-def remember(task_id, url, platform):
-    """把 task_id -> 原始链接记下来，供摄入时回填 source_key。"""
-    data = {}
-    if SUBMISSIONS.exists():
-        try:
-            data = json.loads(SUBMISSIONS.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
-    data[str(task_id)] = {"url": url, "platform": platform,
-                          "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
-    SUBMISSIONS.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+def bridge_request(url, platform, title, qn, mode):
+    page = evidence.source_url(url)
+    if not page:
+        raise ValueError("请提供作品页面地址")
+    host = urlsplit(page).hostname
+    if host == "b23.tv" or host == "bilibili.com" or host.endswith(".bilibili.com") or platform == "bilibili":
+        key = paths.key_for_url(page).split(":")
+        if key[0] != "bilibili" or not key[1].lower().startswith("bv"):
+            raise ValueError("云析桥接需要完整的 B 站 BV 作品链接。请先在浏览器打开短链或 AV 链接")
+        pages = parse_qs(urlsplit(url).query, keep_blank_values=True).get("p", ["1"])
+        if pages != ["1"]:
+            raise ValueError("云析桥接只处理第 1 P。请用支持分 P 的工具导出所选分 P，再用 ingest.py 导入")
+        bvid = "BV" + key[1][2:]
+        return "/bili", {"bvid": bvid, "pageUrl": f"https://www.bilibili.com/video/{bvid}",
+                         "qn": qn, "mode": mode, "title": title}
+    return "/video", {"platform": platform, "url": page, "title": title, "pageUrl": page}
 
 
 def main():
@@ -114,34 +63,22 @@ def main():
     ap.add_argument("--title", default="")
     ap.add_argument("--qn", type=int, default=0, help="B站清晰度（80=1080P）")
     ap.add_argument("--mode", default="merge")
-    ap.add_argument("--db", default=None, help="云析 Xinxi 目录；缺省自动探测")
-    ap.add_argument("--watch", action="store_true", help="等下载完成并打印路径")
-    ap.add_argument("--timeout", type=int, default=240)
+    ap.add_argument("--db", help=argparse.SUPPRESS)
+    ap.add_argument("--watch", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--timeout", type=int, help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.watch or args.db is not None or args.timeout is not None:
+        ap.error("云析桥接的应答只有接收状态。请直接提交，再用 ingest_yunx.py --dry-run 核对已完成任务")
+    try:
+        path, payload = bridge_request(args.url, args.platform, args.title, args.qn, args.mode)
+    except ValueError as error:
+        ap.error(str(error))
 
     port, token = discover()
     if not port:
         print("[fail] 没探到云析桥接（37021-37030）。请先启动云析，并确认它正在运行。")
         return 2
-    print(f"[bridge] 127.0.0.1:{port} token={token[:8]}…", flush=True)
-
-    db_dir = Path(args.db) if args.db else (paths.yunx_db() or Path(""))
-    since = 0
-    try:
-        conn = db_snapshot(db_dir)
-        since = conn.execute("select coalesce(max(id),0) from download_task").fetchone()[0]
-    except Exception as error:
-        print(f"[warn] 读库失败（--watch 会不可用）：{error}")
-
-    is_bili = "bilibili.com" in args.url or "b23.tv" in args.url
-    if is_bili:
-        path, payload = "/bili", {"bvid": "", "pageUrl": args.url, "qn": args.qn,
-                                  "mode": args.mode, "title": args.title}
-    else:
-        path, payload = "/video", {"platform": args.platform, "url": args.url,
-                                   "title": args.title, "pageUrl": args.url}
-
-    print(f"[post] {path} {json.dumps(payload, ensure_ascii=False)[:160]}", flush=True)
+    print(f"[bridge] 127.0.0.1:{port} {path}", flush=True)
     try:
         status, body = http_json(f"http://127.0.0.1:{port}{path}", payload, token=token, timeout=30)
     except urllib.error.HTTPError as e:
@@ -150,20 +87,10 @@ def main():
     except Exception as e:
         print(f"[fail] {type(e).__name__}: {e}")
         return 1
-    print(f"[resp] {status} {body}", flush=True)
-    if not body.get("ok", True):
+    if status != 200 or not isinstance(body, dict) or body.get("ok") is not True:
+        print("[fail] 云析未确认接收，请检查应用中的下载队列")
         return 1
-
-    if args.watch:
-        print("[watch] 等下载完成…", flush=True)
-        got = watch(db_dir, since, timeout=args.timeout)
-        if got:
-            print(f"[done] #{got['id']} {got['bytes']/1048576:.1f}MB -> {got['file']}")
-            remember(got["id"], args.url, args.platform)
-            print(f"       下一步：python tools/yunx_ingest.py")
-        else:
-            print("[timeout] 没等到完成状态，去看云析下载页")
-            return 3
+    print("[accepted] 云析已接收请求。下载完成后运行 python scripts/ingest_yunx.py --dry-run 查找任务")
     return 0
 
 

@@ -16,15 +16,13 @@
 3. 文件名做 Windows 非法字符清理。
 """
 import argparse
-import os
+import json
 import re
 import sys
 from pathlib import Path
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import paths  # noqa: E402
+import paths
+from file_ops import locked, write_text
 
 DEFAULT_VAULT = ""  # 运行期由 paths 解析
 ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -33,37 +31,115 @@ ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 def safe_name(name: str, fallback="untitled") -> str:
     name = ILLEGAL.sub("_", name).strip().strip(".")
     name = re.sub(r"\s+", " ", name)
-    return name[:120] or fallback
+    name = name[:120].rstrip(" .") or fallback
+    if re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", name.split(".")[0]):
+        name = "_" + name
+    return name
 
 
 def parse_frontmatter(text: str):
     meta = {}
-    if not text.startswith("---"):
+    lines = text.lstrip("\ufeff").splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
         return None, text
-    end = text.find("\n---", 3)
-    if end == -1:
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None)
+    if end is None:
         return None, text
-    head = text[3:end]
-    body = text[end + 4:]
-    for line in head.splitlines():
-        if ":" in line:
-            k, v = line.split(":", 1)
-            meta[k.strip()] = v.strip().strip('"').strip("'")
-    return meta, body
+    for line in lines[1:end]:
+        key, sep, value = line.partition(":")
+        if not sep or key != key.strip() or not key:
+            continue
+        value = value.strip()
+        if value.startswith('"'):
+            try:
+                value, _ = json.JSONDecoder().raw_decode(value)
+            except ValueError:
+                value = value.strip('"')
+        elif value.startswith("'") and value.endswith("'"):
+            value = value[1:-1].replace("''", "'")
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0]
+        meta[key] = value
+    return meta, "".join(lines[end + 1:])
 
 
 def find_existing(vault: Path, source_key: str):
     if not source_key:
         return None
-    needle = f'source_key: "{source_key}"'
     for p in vault.rglob("*.md"):
-        try:
-            head = p.read_text(encoding="utf-8", errors="replace")[:1200]
-        except Exception:
+        if p.is_symlink() or not p.resolve().is_relative_to(vault):
             continue
-        if needle in head or f"source_key: {source_key}" in head:
+        try:
+            with p.open(encoding="utf-8-sig", errors="replace") as stream:
+                if stream.readline().strip() != "---":
+                    continue
+                header = ["---\n"]
+                for line in stream:
+                    header.append(line)
+                    if line.strip() == "---":
+                        break
+                meta, _ = parse_frontmatter("".join(header))
+        except OSError:
+            continue
+        if meta and meta.get("source_key") == source_key:
             return p
     return None
+
+
+def next_target(target, reserve_index):
+    """Choose a sibling filename while protecting the optional directory index."""
+    base = target.stem
+    match = re.fullmatch(r"(.+)_([0-9]+)", base)
+    number = 2
+    if match:
+        base, number = match[1], int(match[2]) + 1
+    while target.exists() or target.is_symlink() or (reserve_index and target.name.casefold() == "index.md"):
+        target = target.with_name(f"{base}_{number}.md")
+        number += 1
+    return target
+
+
+def install(vault, args, text, meta):
+    relative = Path(args.dir)
+    if relative.anchor or ".." in relative.parts:
+        raise ValueError("--dir 须为库内的相对目录")
+    target_dir = vault / relative
+    if target_dir.resolve() != target_dir:
+        raise ValueError(f"库内目标目录不可经过链接：{target_dir}")
+    fname = safe_name(args.name or meta.get("title") or Path(args.card).stem)
+    if not fname.lower().endswith(".md"):
+        fname += ".md"
+    target = target_dir / fname
+    source_key = meta.get("source_key", "")
+    duplicate = find_existing(vault, source_key)
+    if duplicate and (not args.force or duplicate != target):
+        raise ValueError(f"库里已有同 source_key 的卡：{duplicate}。更新时请指定该文件及 --force。")
+    if not args.force:
+        target = next_target(target, args.index)
+    if target.is_symlink() or (args.index and target.name.casefold() == "index.md"):
+        raise ValueError(f"目标与索引冲突或是链接：{target}")
+    if args.index and (target_dir / "index.md").is_symlink():
+        raise ValueError("index.md 不可使用链接")
+
+    print(f"[plan] {target.relative_to(vault)}")
+    if args.dry_run:
+        return
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if args.force:
+        write_text(target, text)
+    else:
+        with target.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+    print(f"[ok] 写入 {target}")
+
+    if args.index:
+        index = target_dir / "index.md"
+        body = index.read_text(encoding="utf-8") if index.exists() else f"# {target_dir.name}\n"
+        wiki = f"[[{target.stem}]]"
+        if wiki not in body:
+            title = " ".join(meta.get("title", "").splitlines())
+            write_text(index, f"{body.rstrip()}\n- {wiki} — {title}\n")
+            print(f"[ok] 索引 {index}")
 
 
 def main():
@@ -91,53 +167,17 @@ def main():
 
     if not args.vault:
         raise SystemExit("没配置 vault：python scripts/setup.py config --vault \"<你的库路径>\"")
-    vault = Path(args.vault)
-    if not vault.exists():
+    vault = Path(args.vault).resolve()
+    if not vault.is_dir():
         raise SystemExit(f"vault 不存在：{vault}")
-
-    source_key = meta.get("source_key", "")
-    dup = find_existing(vault, source_key)
-    if dup and not args.force:
-        raise SystemExit(f"库里已有同 source_key 的卡：{dup}\n（确实要重写加 --force）")
-
-    target_dir = vault / args.dir
-    fname = safe_name(args.name or meta.get("title") or card.stem)
-    if not fname.endswith(".md"):
-        fname += ".md"
-    target = target_dir / fname
-
-    if target.exists() and not args.force:
-        stem = safe_name(Path(fname).stem)
-        m = re.search(r"_(\d+)$", stem)
-        n = int(m.group(1)) + 1 if m else 2
-        base = re.sub(r"_\d+$", "", stem)
-        target = target_dir / f"{base}_{n}.md"
-
-    rel = target.relative_to(vault)
-    print(f"[plan] {rel}")
-    print(f"       来源 {card}  ({len(text)} 字符)")
-    if meta:
-        print(f"       type={meta.get('type')} source_key={source_key or '-'} status={meta.get('status','-')}")
-    if args.dry_run:
-        print("[dry-run] 未写盘")
-        return 0
-
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
-    print(f"[ok] 写入 {target}")
-
-    if args.index:
-        index = target_dir / "index.md"
-        link = f"- [[{target.stem}]] — {meta.get('title','')}"
-        if index.exists():
-            body = index.read_text(encoding="utf-8")
+    try:
+        if args.dry_run:
+            install(vault, args, text, meta)
         else:
-            body = f"# {Path(args.dir).name}\n\n"
-        if f"[[{target.stem}]]" not in body:
-            index.write_text(body.rstrip() + "\n" + link + "\n", encoding="utf-8")
-            print(f"[ok] 索引 {index}")
-        else:
-            print(f"[skip] 索引里已有这一行")
+            with locked(vault):
+                install(vault, args, text, meta)
+    except (OSError, ValueError) as error:
+        ap.exit(1, f"进库失败：{error}\n")
     return 0
 
 
