@@ -1,23 +1,13 @@
-"""抖音取流：给作品 ID 或分享链接 -> 拿到音频文件（优先音轨，省 92% 流量）
-
-原理：抖音没有纯 HTTP 路径（SSR 已空、detail 接口浏览器外 403），但播放器自己
-必须去 CDN 下载媒体。用真浏览器打开页面，监听 `douyinvod.com` 的 200/206 响应，
-把那条 URL 截下来，再带 Referer/UA 重放下载。
-
-用法：
-    python douyin_capture.py 7705708005354298530 --out research/证据/douyin_7705
-    python douyin_capture.py "https://v.douyin.com/xxxx/" --out out
-    python douyin_capture.py <id> --headed        # 无头被拦时用有头再试一次
-
-产物：<out>/audio.m4a（或 video.mp4）+ <out>/capture.json
-退出码：0 成功；2 取流失败（风控/作品不可见）
-"""
+"""从公开抖音作品页或分享链接采集播放器提供的媒体。"""
 # 出处与致谢：方案参考 yangyanlu06/douyin-api-bypass、Awake118/douyin-ai-video-downloader；失败症状见 Ikalus1988/MisakaNet 的教训记录。
 # 完整列表见 ACKNOWLEDGEMENTS.md
 import argparse
+import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -32,43 +22,78 @@ for _stream in (_sys.stdout, _sys.stderr):
     except Exception:
         pass
 
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
 MEDIA_HINT = ("douyinvod.com", "zjcdn.com", "douyinpic.com")
+SHORT_HOST = "v.douyin.com"
+WORK_HOSTS = {"douyin.com", "www.douyin.com", "iesdouyin.com", "www.iesdouyin.com"}
+URL_PATTERN = re.compile(r"https?://[^\s<>\"'，。；！）】]+")
+WORK_ID = re.compile(r"/(?:share/)?video/(\d{15,25})/?")
+BROWSER_CHANNELS = ("msedge", "chrome")
+
+
+class AccessUnavailable(ValueError):
+    """A public page or media response requires access we do not have."""
 
 
 def parse_id(text: str) -> str:
-    m = re.fullmatch(r"(\d{15,25})", text.strip()) or re.fullmatch(r"/video/(\d{15,25})/?", urlsplit(text).path)
+    m = re.fullmatch(r"(\d{15,25})", text.strip()) or WORK_ID.fullmatch(urlsplit(text).path)
     if not m:
         raise ValueError("找不到抖音作品 ID")
     return m.group(1)
 
 
+def share_url(text):
+    for match in URL_PATTERN.finditer(text):
+        url = match[0].rstrip(").,!")
+        if urlsplit(url).hostname in WORK_HOSTS | {SHORT_HOST}:
+            return url
+    return None
+
+
 def work_url(text):
     if re.fullmatch(r"\d{15,25}", text.strip()):
         return f"https://www.douyin.com/video/{parse_id(text)}"
-    match = re.search(r"https?://[^\s<>\"'，。；！）】]+", text)
-    if match is None:
+    url = share_url(text)
+    if url is None:
         raise ValueError("请提供抖音作品 ID、作品链接或分享文本")
-    url = match[0].rstrip(").,!")
-    host = urlsplit(url).hostname
-    if host == "v.douyin.com":
-        evidence.source_url(url)
-        return url
-    if host not in {"www.douyin.com", "douyin.com"}:
-        raise ValueError("请提供抖音官方作品链接")
     evidence.source_url(url)
+    parts = urlsplit(url)
+    if parts.hostname == SHORT_HOST:
+        if not re.fullmatch(r"/[A-Za-z0-9_-]+/?", parts.path):
+            raise ValueError("分享短链缺少有效路径")
+        return f"https://{SHORT_HOST}{parts.path}"
     return f"https://www.douyin.com/video/{parse_id(url)}"
 
 
-def capture(url: str, headless=True, wait_ms=12000):
+def load_work(page, url, hits):
+    def open_page(target):
+        response = page.goto(target, wait_until="domcontentloaded", timeout=45000)
+        if response is not None and response.status >= 400:
+            raise AccessUnavailable(f"公开作品页返回 HTTP {response.status}")
+        try:
+            return parse_id(work_url(page.url))
+        except ValueError as error:
+            raise AccessUnavailable("链接未打开可确认的公开作品页") from error
+
+    work_id = open_page(url)
+    if urlsplit(url).hostname != SHORT_HOST and parse_id(url) != work_id:
+        raise AccessUnavailable("打开的页面与请求作品不一致")
+    page_url = urlsplit(page.url)
+    canonical = f"https://www.douyin.com/video/{work_id}"
+    if page_url.hostname != "www.douyin.com" or page_url.path.rstrip("/") != f"/video/{work_id}":
+        # Mobile share pages can load their own preview media.
+        hits.clear()
+        if open_page(canonical) != work_id:
+            raise AccessUnavailable("作品跳转后无法确认身份")
+    return canonical
+
+
+def capture(url: str, headless=True, wait_ms=12000, channel=None):
     from playwright.sync_api import sync_playwright
 
     hits, title = [], ""
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        ctx = browser.new_context(locale="zh-CN", user_agent=UA,
-                                  viewport={"width": 1440, "height": 900})
+        browser = p.chromium.launch(headless=headless, channel=channel)
+        ctx = browser.new_context(locale="zh-CN", viewport={"width": 1440, "height": 900})
         page = ctx.new_page()
 
         def on_response(resp):
@@ -78,15 +103,22 @@ def capture(url: str, headless=True, wait_ms=12000):
                 if u not in hits:
                     hits.append(u)
 
-        page.on("response", on_response)
-        page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(wait_ms)
-        title = (page.title() or "")[:120]
-        resolved = page.url
-        player = page.locator("video").evaluate_all(
-            "items => items.length === 1 ? {url: items[0].currentSrc, duration: Number.isFinite(items[0].duration) ? items[0].duration : null} : {}")
-        browser.close()
-    return hits, title, resolved, player
+        try:
+            page.on("response", on_response)
+            canonical = load_work(page, url, hits)
+            page.wait_for_timeout(wait_ms)
+            if work_url(page.url) != canonical:
+                raise AccessUnavailable("播放前页面已离开目标作品")
+            title = (page.title() or "")[:120]
+            gate_title = re.sub(r"\s*[-|｜]\s*抖音$", "", title).strip()
+            if gate_title in {"请完成安全验证", "安全验证", "访问验证", "登录抖音", "抖音登录"}:
+                raise AccessUnavailable("作品页要求登录或验证")
+            player = page.locator("video").evaluate_all(
+                "items => items.length === 1 ? {url: items[0].currentSrc, duration: Number.isFinite(items[0].duration) ? items[0].duration : null} : {}")
+            user_agent = page.evaluate("navigator.userAgent")
+        finally:
+            browser.close()
+    return hits, title, canonical, player, user_agent
 
 
 def pick(hits, player_url=""):
@@ -109,10 +141,8 @@ def pick(hits, player_url=""):
     return None, None, None
 
 
-def download(url: str, dest: Path, referer="https://www.douyin.com/"):
-    import urllib.request
-
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": referer})
+def download(url: str, dest: Path, *, referer, user_agent):
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent, "Referer": referer})
     partial = dest.with_suffix(".part")
     try:
         with urllib.request.urlopen(req, timeout=120) as r, partial.open("wb") as fh:
@@ -138,9 +168,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("target", help="作品 ID 或分享链接")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--headed", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--headed", action="store_true", help="仅使用有窗口浏览器")
+    mode.add_argument("--headless-only", action="store_true", help="仅使用无头浏览器")
+    ap.add_argument("--browser-channel", choices=BROWSER_CHANNELS, default=os.environ.get("V2N_DOUYIN_BROWSER"),
+                    help="使用系统已安装的 Edge / Chrome")
     ap.add_argument("--wait-ms", type=int, default=12000)
     args = ap.parse_args()
+    if args.browser_channel is not None and args.browser_channel not in BROWSER_CHANNELS:
+        ap.error("V2N_DOUYIN_BROWSER 须为 msedge 或 chrome")
 
     try:
         url = work_url(args.target)
@@ -148,26 +184,33 @@ def main():
         ap.exit(2, f"抖音链接无效：{error}\n")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    for headless in ([False] if args.headed else [True, False]):
+    modes = (False,) if args.headed else (True,) if args.headless_only else (True, False)
+    for headless in modes:
         print(f"[open] {url} headless={headless}", flush=True)
         try:
-            hits, title, resolved, player = capture(url, headless=headless, wait_ms=args.wait_ms)
-            canonical = work_url(resolved)
+            hits, title, canonical, player, user_agent = capture(
+                url, headless=headless, wait_ms=args.wait_ms, channel=args.browser_channel)
             aweme_id = parse_id(canonical)
-            if urlsplit(url).hostname != "v.douyin.com" and parse_id(url) != aweme_id:
-                raise ValueError("打开的页面与请求作品不一致")
+        except AccessUnavailable as error:
+            ap.exit(2, f"[抖音] {error}。可改用已授权的字幕或原片。\n")
         except Exception as error:
             print(f"[open] 失败 {type(error).__name__}，请检查作品链接或运行 setup.py playwright", flush=True)
             continue
-        print(f"[hits] {len(hits)} 条媒体请求 | 标题: {title[:40]}", flush=True)
+        print(f"[作品] {canonical} | {title[:40]}", flush=True)
         target, kind, match = pick(hits, player.get("url"))
         if not target:
-            print("[hits] 无法可靠选择媒体，可能有多个作品请求", flush=True)
+            reason = "页面未返回可识别的媒体请求" if not hits else "无法将候选媒体可靠关联到作品"
+            print(f"[hits] {reason}", flush=True)
             continue
         suffix = ".m4a" if kind == "audio" else ".mp4"
         dest = out / (f"audio{suffix}" if kind == "audio" else f"video{suffix}")
         try:
-            size = download(target, dest)
+            size = download(target, dest, referer=canonical, user_agent=user_agent)
+        except urllib.error.HTTPError as error:
+            if error.code in {401, 403, 429}:
+                ap.exit(2, f"[抖音] 媒体返回 HTTP {error.code}。可改用已授权的字幕或原片。\n")
+            print(f"[download] 媒体返回 HTTP {error.code}", flush=True)
+            continue
         except Exception as error:
             print(f"[download] 失败 {type(error).__name__}，请提供可播放的原片或音轨", flush=True)
             continue

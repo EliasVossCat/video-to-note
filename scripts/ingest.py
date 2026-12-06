@@ -36,7 +36,7 @@ def identify(value):
         if suffix in MEDIA_EXT:
             return "media", file.resolve()
         raise ValueError(f"不支持的文件类型：{suffix}")
-    if re.fullmatch(r"\d{15,25}", value) or re.search(r"https?://(?:www\.)?(?:v\.)?douyin\.com/", value):
+    if re.fullmatch(r"\d{15,25}", value.strip()) or fetch_douyin.share_url(value):
         return "douyin", fetch_douyin.work_url(value)
     url = evidence.source_url(value)
     if not url:
@@ -142,6 +142,7 @@ def bili_download(source, cache, work, args):
         "cachedir": False, "quiet": True, "noprogress": True, "retries": 2, "socket_timeout": 20,
         "ignoreconfig": True, "overwrites": True,
     }
+    actual, phase = source, "读取作品和字幕"
     try:
         with YoutubeDL({**options, "ignore_no_formats_error": True, "writesubtitles": True,
                         "writeautomaticsub": True}) as ydl:
@@ -159,6 +160,7 @@ def bili_download(source, cache, work, args):
                                     language=lang, method=method, subtitles=True)
                     return None
         print("[B站] 暂无覆盖范围合适的所选语言字幕，改用音轨转写")
+        phase = "下载音轨"
         with YoutubeDL(options) as ydl:
             media_info = ydl.extract_info(actual, download=True)
             bili_identity(media_info, actual)
@@ -166,11 +168,14 @@ def bili_download(source, cache, work, args):
         return remember_media(cache, file, {"url": actual, "title": title,
                                             "duration": duration, "method": "bilibili-audio+local-asr"})
     except DownloadError as error:
-        raise ValueError("B 站当前无法读取可用字幕或音轨，请提供字幕或有权使用的本地文件") from error
+        denied = re.search(r"\bHTTP(?: Error)? (401|403|429)\b", str(error))
+        detail = f"（HTTP {denied[1]}）" if denied else ""
+        raise ValueError(f"B 站{phase}失败{detail}。可导入已有字幕或有权使用的本地文件，"
+                         f"并使用 --source-url \"{actual}\" 保留作品和分 P。") from error
 
 
 def douyin_download(source, cache):
-    module("fetch_douyin.py", source, "--out", cache)
+    module("fetch_douyin.py", source, "--out", cache, "--headless-only")
     data = json.loads((cache / "capture.json").read_text(encoding="utf-8"))
     filename = data["file"]
     if filename not in {"audio.m4a", "video.mp4"}:

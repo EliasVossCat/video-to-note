@@ -25,13 +25,15 @@ python scripts/ingest.py run 视频.mp4 --card
 
 `base` 适合试用和轻量设备。需要比较中文术语或数字识别时，可安装 `turbo`，再用 `--model turbo` 对同一材料转写。转写由 PyAV 解码，抽帧才需要独立安装 FFmpeg。安装 Chromium 可用 `python scripts/setup.py playwright`。OCR 还需要 Tesseract 和语言包，可用 `python scripts/setup.py ocr-langs` 安装语言包。
 
+可使用 `benchmark_asr.py` 对同一批有参考文本的录音比较 base 与 turbo。 [中文评测说明](references/asr-benchmark.md)
+
 ## 不同来源怎么取证
 
 | 输入 | 处理方式 |
 | --- | --- |
 | SRT / VTT | 直接导入。保留毫秒时间和重叠时间轴。用 `--source-url` 关联原作品。 |
 | B 站单个视频或分 P | 通过 yt-dlp 查找匹配语言、范围合适的字幕，优先人工字幕，其次平台自动字幕，都不可用时转写音轨。可用 `--force-asr` 直接转写。 |
-| 抖音作品 ID、作品链接或分享文本 | 浏览器采集公开作品媒体。链接解析、目标作品或候选媒体不明确时停止，可改用已授权的原片或音轨。需要 Chromium。 |
+| 抖音作品 ID、作品链接或分享文本 | 无头浏览器打开短链并核对作品页。页面要求登录、验证或候选媒体不明确时停止，可改用已授权的原片或音轨。可用 Playwright Chromium 或系统 Edge / Chrome。 |
 | 知乎 Markdown / 单篇文章 ZIP | 导入正文和所引用的本地图片，可加 `--ocr` 提取图片文字。 |
 | 普通网页 | 先直连抽取正文，抽不到正文或图片时尝试 Chromium。可下载同源图片，第三方图片保留链接。 |
 | 本地音视频 | 用本地 ASR 转写。工作流会记录实际模型、设备、语言和解码时长。 |

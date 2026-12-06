@@ -16,6 +16,10 @@
 
 可用 `ingest.py run "<抖音分享链接>"` 自动处理。当媒体网址能和播放器核对时优先采用，否则仅选择单一候选并保留待核对状态。
 
+短链有时先打开 `iesdouyin.com/share/video/…` 的手机分享页。统一入口核对数字作品 ID，再从对应作品页选择媒体。自动运行只用无头 Chromium，遇到登录、验证或明确的拒绝响应时结束。
+
+若系统已经安装 Edge 或 Chrome，可将环境变量 `V2N_DOUYIN_BROWSER` 设为 `msedge` 或 `chrome`，复用该浏览器的程序文件。采集仍使用独立会话。
+
 > 结论来自 [douyin-api-bypass](https://github.com/yangyanlu06/douyin-api-bypass)、[douyin-ai-video-downloader](https://github.com/Awake118/douyin-ai-video-downloader) 与本项目实测；yt-dlp 失败原因见 [MisakaNet 教训](https://github.com/Ikalus1988/MisakaNet/blob/main/lessons/contrib/douyin-share-link-defeats-automated-extractors-send-file-not-link.md)。
 
 实测（2026-12）：29 条媒体请求 → 音轨 18.6MB（整片 231MB，**省 92%**）。
@@ -35,6 +39,12 @@ B 站入口优先使用符合所选语言和时长范围的字幕，可用 `?p=2
 | Bili23 扩展导出 SRT | ✅ 但要 GUI 手动；AI 字幕需登录态 |
 
 缺字幕时统一入口会尝试只取音轨并本地转写。已导出的平台字幕可直接输入 `ingest.py run`。
+
+遇到 HTTP 403 时，可将已有字幕或音视频导入同一流程。附上原作品页能保留分 P 身份。
+
+```bash
+python scripts/ingest.py run 字幕.srt --source-url "https://www.bilibili.com/video/BVxxxx?p=2" --card
+```
 
 > 取流用 [yt-dlp](https://github.com/yt-dlp/yt-dlp)；字幕导出链路参考 [Bili23-Downloader](https://github.com/Bili23-Dev/Bili23-Downloader)。
 

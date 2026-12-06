@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import benchmark_asr
 import evidence
 import fetch_douyin
 import fetch_web
@@ -127,6 +128,26 @@ class Regressions(unittest.TestCase):
             ingest.bili_identity({**info, "_type": "multi_video"}, BILI + "?p=2")
         self.assertFalse(ingest.usable_track(SRT, 250))
         self.assertTrue(ingest.usable_track(SRT, 4.4))
+
+    def test_bilibili_403_retains_part_in_local_fallback(self):
+        class DownloadError(Exception):
+            pass
+
+        dl = MagicMock()
+        dl.return_value.__enter__.return_value.extract_info.side_effect = [
+            {"id": "BV1xx411c7mD_p2", "duration": 4.4},
+            DownloadError("unable to download video data: HTTP Error 403: Forbidden"),
+        ]
+        modules = {"yt_dlp": SimpleNamespace(YoutubeDL=dl), "yt_dlp.utils": SimpleNamespace(DownloadError=DownloadError)}
+        url = BILI + "?p=2"
+        args = SimpleNamespace(force_asr=False, language="zh", title=None)
+        work = self.root / "out"
+        with patch.dict(sys.modules, modules):
+            with self.assertRaisesRegex(ValueError, r"下载音轨失败.*HTTP 403.*\?p=2"):
+                ingest.bili_download(url, self.root / "cache", work, args)
+        self.assertFalse((work / "evidence.json").exists())
+        self.cli("ingest.py", "run", self.file("clip.srt", SRT), "--out-dir", work, "--source-url", url)
+        self.assertEqual(evidence.verify(work)["source_key"], "bilibili:BV1xx411c7mD:p2")
 
     def test_metadata_is_canonical_and_distinguishes_bili_parts(self):
         self.assertNotEqual(paths.key_for_url(BILI), paths.key_for_url(BILI + "?p=2"))
@@ -275,6 +296,48 @@ class Regressions(unittest.TestCase):
         two = "https://cdn.douyinvod.com/media-audio/b"
         self.assertEqual(fetch_douyin.pick([one, two]), (None, None, None))
         self.assertEqual(fetch_douyin.pick([one])[2], "single_candidate")
+
+    def test_douyin_mobile_share_resolves_to_canonical_work(self):
+        work_id = "7675706162171448622"
+        short = "https://v.douyin.com/share-code/"
+        mobile = f"https://www.iesdouyin.com/share/video/{work_id}/?share_source=copy"
+        canonical = f"https://www.douyin.com/video/{work_id}"
+        self.assertEqual(ingest.identify(mobile), ("douyin", canonical))
+        self.assertEqual(fetch_douyin.work_url(short + "?token=secret"), short)
+        self.assertIsNone(fetch_douyin.share_url("https://example.com/?u=https://www.douyin.com/video/" + work_id))
+        hits = []
+        page = SimpleNamespace(url="")
+        visited = []
+
+        def navigate(url, **_kwargs):
+            visited.append(url)
+            page.url = mobile if url == short else canonical
+            hits.append("preview-media" if url == short else "work-media")
+            return SimpleNamespace(status=200)
+
+        page.goto = navigate
+        self.assertEqual(fetch_douyin.load_work(page, short, hits), canonical)
+        self.assertEqual(visited, [short, canonical])
+        self.assertEqual(hits, ["work-media"])
+
+    def test_douyin_stops_when_public_page_requires_access(self):
+        page = SimpleNamespace(goto=lambda *_a, **_kw: SimpleNamespace(status=403))
+        with self.assertRaisesRegex(fetch_douyin.AccessUnavailable, "HTTP 403"):
+            fetch_douyin.load_work(page, "https://v.douyin.com/share-code/", [])
+
+    def test_benchmark_counts_character_edits_and_checks_manifest(self):
+        normalize = lambda value: benchmark_asr.normalize(value, lambda text: text)
+        self.assertEqual(normalize("语音。Ａ １２！"), "语音a12")
+        self.assertEqual(benchmark_asr.edit_distance("语音测试", "语音的试验"), 2)
+        self.assertEqual(benchmark_asr.edit_distance("样本", ""), 2)
+        self.file("clip.wav", "fixture")
+        line = '{"id":"sample","audio":"clip.wav","text":"一个样本"}\n'
+        manifest = self.file("case.jsonl", line)
+        self.assertEqual(list(benchmark_asr.manifest_rows(manifest)),
+                         [("sample", self.root / "clip.wav", "一个样本")])
+        manifest.write_text(line * 2, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "样本 ID 重复"):
+            list(benchmark_asr.manifest_rows(manifest))
 
     def test_frame_time_parsing(self):
         self.assertEqual(grab_frames.parse_time("83.5"), 83.5)
