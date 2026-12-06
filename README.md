@@ -260,4 +260,6 @@ python tests/smoke.py     # 不需要模型、不联网
 ```
 
 CI 在 Windows + Linux × Python 3.11/3.13 上跑同一套冒烟测试。
+
+**来复查/审阅的**：先看 [REVIEWER-NOTES.md](REVIEWER-NOTES.md)——讲清了哪些通道依赖你机器上的第三方软件或登录态，缺条件时应判 SKIP 而不是 BUG。
 贡献范围与红线见 [CONTRIBUTING.md](CONTRIBUTING.md)。
