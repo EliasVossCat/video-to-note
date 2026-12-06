@@ -34,7 +34,10 @@
 | **猫抓 cat-catch**（xifangczy/cat-catch） | 网页媒体嗅探 | **GPL-3.0** | https://github.com/xifangczy/cat-catch |
 | **云析 YunX-Desktop**（tidain/YunX-Desktop） | 多平台取流/下载 | **AGPL-3.0** | https://github.com/tidain/YunX-Desktop |
 | **Bili23 Downloader** | B站视频/字幕导出 | 见仓库 | https://github.com/Bili23-Dev/Bili23-Downloader |
+| **DouK-Downloader**（JoeanAmier/TikTokDownloader） | 抖音/TikTok 取流（图集/批量，可选） | **GPL-3.0** | https://github.com/JoeanAmier/TikTokDownloader |
 | **Filee**（KnifeLemon/Filee） | 格式转换 + 引擎（ffmpeg/tesseract 来源） | **MIT** | https://github.com/KnifeLemon/Filee |
+
+> 表中 DouK-Downloader 为**未验证**的可选方案：不打包、不并码，仅用户自行安装后通过本机 HTTP 调用。
 
 ### 三条许可提醒
 

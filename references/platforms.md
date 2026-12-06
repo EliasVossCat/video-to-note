@@ -83,6 +83,18 @@ python scripts/ingest.py run "Clippings/文章.md" --card
 
 证据包将采集方式标为 `obsidian-web-clipper`。已在扩展中剪藏的网页可以离线导入；文件中的远程图片保留引用。如需随知乎文章保存本地图片，可使用知乎导出器的单篇文章 ZIP。
 
+## DouK-Downloader（可选，**未验证**）
+
+> 状态：**仅列入渠道思路，本仓库未实测、未接入**。以下内容来自读它的 README 与源码，不是运行结果。
+
+- 项目：<https://github.com/JoeanAmier/TikTokDownloader>（GPL-3.0，约 17.9k star，2026-12 仍活跃）
+- 能力：抖音/TikTok **视频、图集、实况**、最高画质、批量链接、账号作品、评论、直播
+- 接入方式：它可运行 **Web API 模式**（默认 `127.0.0.1:5555`），`POST /douyin/share`、`POST /douyin/detail` 返回归一化作品数据；源码中可见 `video.play_addr.url_list`、`images`、`music.play_url` 等字段
+- 许可边界：**GPL-3.0**，只能"用户自己装、我们通过 HTTP 调用"，**不要并入本仓库代码**
+- 未验证项：其 API 的实际返回结构、在当前平台版本下是否可用、图集如何落到现有证据格式
+- **坑**：转写必须取 `video.play_addr` 里的音轨；`music.play_url` 是背景音乐，拿它转写会得到纯 BGM
+- 与现有路径的关系：抖音的"HTTP 备选腿"。默认仍是浏览器采集，只有在它已安装并运行、或需要图集/批量时才考虑
+
 ## 猫抓 cat-catch（可选）
 
 > 源码：[xifangczy/cat-catch](https://github.com/xifangczy/cat-catch)（GPL-3.0）。下面几条是我们读源码确认的。

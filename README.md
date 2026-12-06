@@ -35,6 +35,8 @@ python scripts/ingest.py run 视频.mp4 --card
 | 可直接访问的文章链接 | 先直连抽取正文，必要时尝试 Chromium。 | 直连受阻但浏览器里可正常阅读时，用 [Web Clipper 模板](references/platforms.md#从-obsidian-web-clipper-导入)导出 Markdown 或提交已打开的页面。 |
 | 知乎文章链接 | 对当前已能在浏览器中阅读的文章，用知乎导出器导出单篇 ZIP，或用 Web Clipper 导出 Markdown。 | 匿名打开所测知乎文章返回 403。手里有导出物即可导入；页面和导出物都不可用时，记录到访问阶段。 |
 
+**尚未支持**：抖音图集/实况、以及一次提交多条链接。一个可选思路是接 [DouK-Downloader](https://github.com/JoeanAmier/TikTokDownloader)（GPL-3.0）的本机 Web API 拿媒体地址，再回到统一入口；**本仓库未验证、未接入**，只在 [平台手册](references/platforms.md#douk-downloader可选未验证) 里记了思路与坑。
+
 本地字幕保留毫秒时间和重叠片段。音视频会记录转写模型、设备和解码时长。文章导入保留本地图片附件，也可用 `--ocr` 提取图中文字。
 
 ```bash
